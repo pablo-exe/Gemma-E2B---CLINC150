@@ -49,38 +49,24 @@ optimizer/scheduler, sample cursor and CPU/CUDA/Python random states. Resume req
 unchanged training source/config/data. Validation predictions use a temporary file
 to avoid duplicated predictions after a restart during validation.
 
-## Detached full run on Windows
+## Full run
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start_distillation.ps1
+Run locally with the GPU-resident config (or on Modal via [modal_student_training.md](modal_student_training.md)):
+
+```bash
+python scripts/train_distillation.py --config configs/distillation_qlora_gpu.yaml
 ```
 
-This starts a hidden independent Python process and records its PID and logs in
-`artifacts/distillation/full_gpu_bf16/launch.json`. It runs all 15,100 examples for
-three epochs (2,832 optimizer steps), validates on all 3,100 validation examples
-after each epoch, and records the best adapter. Checkpoints are saved every 50
-optimizer steps and after each epoch. Keep the computer powered and plugged in;
-the trainer prevents idle sleep while alive, but cannot prevent manually suspending
-the computer or closing a lid configured to suspend it. Closing this chat does not
-stop the detached process.
+This runs all 15,100 examples for three epochs (2,832 optimizer steps), validates on
+all 3,100 validation examples after each epoch, and records the best adapter.
+Checkpoints are saved every 50 optimizer steps and after each epoch. `status.json`
+updates after each optimizer step, `training_summary.json` marks a successful finish,
+and `best_adapter.json` identifies the selected adapter.
 
-Inspect progress:
+To resume after an interruption:
 
-```powershell
-Get-Content artifacts/distillation/full_gpu_bf16/status.json
-Get-Content artifacts/distillation/full_gpu_bf16/train.stdout.log -Tail 5
-Get-Content artifacts/distillation/full_gpu_bf16/train.stderr.log -Tail 5
-```
-
-`status.json` updates after each optimizer step. The training ETA excludes upcoming
-validation; add validation time when estimating total completion. During validation,
-status indicates that phase. `training_summary.json` and completed status mark a
-successful finish; `best_adapter.json` identifies the selected adapter.
-
-After interruption, first ensure the old PID is no longer running, then:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start_distillation.ps1 -Resume
+```bash
+python scripts/train_distillation.py --config configs/distillation_qlora_gpu.yaml --resume
 ```
 
 Do not edit source, change the YAML or upgrade packages during a running experiment.
