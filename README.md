@@ -21,10 +21,18 @@ CLINC150 contains 150 in-scope intents across 10 domains plus out-of-scope (OOS)
 
 *Gemma runs are evaluated on the full official validation split; the three frontier references come from a separate 1,000-example test subset, so treat them as a reference point rather than a shared leaderboard.*
 
-**What the numbers show (and what is still open):**
-- **QLoRA SFT** closes most of the gap on overall classification (+24.9 Macro-F1 over zero-shot, matching `Sol 6.1 low` on Macro-F1), though OOS detection still trails frontier models by a wide margin.
-- **Offline KD** from Gemma 4 31B improves OOS F1 (62.89 → 68.22) and lowers invalid outputs (2.52% → 1.90%), at the cost of lower overall Macro-F1 (93.93).
-- **Caveats:** SFT was trained in FP16 while KD ran in BF16, so these two runs do not cleanly isolate the effect of distillation on their own. The official held-out test split has not been evaluated for the KD adapter yet — running all three Gemma setups under matched precision on the held-out test set is the next step.
+### Error analysis & next steps
+
+- **QLoRA SFT** closes most of the gap on overall classification (+24.9 Macro-F1 over zero-shot, matching `Sol 6.1 low` on Macro-F1), but **out-of-scope (OOS) rejection on hard negatives** remains the main bottleneck (62.89 OOS F1).
+- **Why OOS lags:** in CLINC150, `oos` is small and heterogeneous in train (100 examples vs. 15,000 in-scope). Standard response-only cross-entropy against one-hot targets pushes predictions toward overconfidence, mapping near-domain OOS queries onto the closest in-scope intent.
+- **Offline KD** from Gemma 4 31B (`T = 2` soft targets) supports this hypothesis: softening the target distribution lifts OOS F1 (`62.89` → `68.22`) and lowers invalid outputs (`2.52%` → `1.90%`), though at the cost of lower overall Macro-F1 (`93.93`).
+
+Planned work for the next iteration:
+
+- **Matched-precision & held-out test evaluation:** SFT ran in FP16 while KD ran in BF16, so these two runs do not cleanly isolate distillation on their own. Re-running QLoRA SFT in BF16 on the same hardware and running a single final pass of all three Gemma setups on the frozen official test split will close that gap.
+- **Synthetic hard-negative OOS data:** Generate and filter near-domain OOS queries targeting the most confused intents to address the train-set imbalance directly.
+- **Preference / reward optimization on OOS errors:** Mine SFT failure cases as `(prompt, chosen="oos", rejected=confused_intent)` pairs for DPO (or asymmetric reward shaping in GRPO) to penalize false in-scope predictions explicitly.
+- **Inference-time calibration:** Evaluate sequence-probability thresholding and temperature scaling as a low-cost way to improve OOS F1 without retraining.
 
 ## Post-training setups
 
