@@ -4,7 +4,9 @@
 
 I built this repo to test how far a ~2B generative model (**Gemma 4 E2B IT**) can be pushed on a structured classification task using two post-training approaches — **QLoRA SFT** and **offline teacher–student knowledge distillation (KD)** — and how close it gets to frontier models.
 
-**CLINC150** (150 in-scope intents across 10 domains plus out-of-scope queries) is used here as a controlled benchmark to isolate post-training and evaluation choices, not as an argument for using a 2B LLM over an encoder in production. Because the model generates text labels, I track **Macro-F1** across all 151 classes alongside **OOS F1** and **invalid-output rate** — accuracy alone hides format failures and weak out-of-scope rejection.
+CLINC150 contains 150 in-scope intents across 10 domains plus out-of-scope (OOS) queries. The primary metric is macro-F1 across all 151 labels; accuracy, in-scope accuracy, OOS precision/recall/F1 and invalid-output rate expose different failure modes.
+
+> **Scope note:** CLINC150 is used here as a clean, objective testbed to compare generative post-training methods (QLoRA SFT and offline teacher–student distillation). For a pure closed-set intent classifier in production, a lightweight encoder (e.g., BERT/DeBERTa) would be the first baseline.
 
 ## Results
 
