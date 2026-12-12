@@ -24,6 +24,9 @@ wandb/
 .huggingface/
 *.token
 
+# Private local runbooks and session notes
+notes/
+
 # Editors and operating systems
 .idea/
 .vscode/
