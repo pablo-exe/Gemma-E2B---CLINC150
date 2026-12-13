@@ -48,7 +48,9 @@ def compute_metrics(
         "n_examples": len(y_true),
         "accuracy": accuracy_score(y_true, predictions),
         "macro_f1": f1_score(y_true, predictions, labels=labels, average="macro", zero_division=0),
-        "in_scope_accuracy": accuracy_score(in_scope_true, in_scope_pred),
+        "in_scope_accuracy": (
+            accuracy_score(in_scope_true, in_scope_pred) if in_scope_true else None
+        ),
         "oos_precision": oos_precision,
         "oos_recall": oos_recall,
         "oos_f1": oos_f1,

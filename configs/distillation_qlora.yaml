@@ -15,7 +15,6 @@ model:
   offload_per_layer_embeddings: true
   text_only: true
 prompt:
-  include_label_descriptions: false
   system: >-
     Classify the user request into one CLINC150 intent. Return only the lowercase
     label with underscores. Valid labels were demonstrated during training.

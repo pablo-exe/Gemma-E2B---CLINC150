@@ -1,5 +1,5 @@
 # Direct dependencies pinned to versions used by this repository's uv.lock.
-# Transitive installed versions are captured by setup_runpod.sh / manifest.json.
+# Transitive installed versions are recorded in manifest.json.
 accelerate==1.14.0
 bitsandbytes==0.50.0
 huggingface-hub==1.27.0

@@ -10,6 +10,7 @@ dataset:
 
 model:
   id: google/gemma-4-E2B-it
+  revision: 3e22461f65e89153144f8adb70e3b8c2cc9845a7
   quantization: 4bit
   dtype: float16
   device_map: {"": 0}
@@ -17,7 +18,6 @@ model:
   text_only: true
 
 prompt:
-  include_label_descriptions: false
   system: >-
     You are an intent classification system. Select exactly one label from the
     allowed labels. Use out_of_scope only when none of the other labels applies.

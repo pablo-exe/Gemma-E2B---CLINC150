@@ -24,8 +24,9 @@ wandb/
 .huggingface/
 *.token
 
-# Private local runbooks and session notes
+# Private local runbooks, learning notebooks, and session notes
 notes/
+notebooks/
 
 # Editors and operating systems
 .idea/

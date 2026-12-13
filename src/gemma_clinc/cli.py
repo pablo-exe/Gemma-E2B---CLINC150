@@ -16,6 +16,11 @@ def build_parser() -> argparse.ArgumentParser:
     baseline = subparsers.add_parser("baseline", help="Run the Phase 1 zero-shot baseline")
     baseline.add_argument("--config", required=True, help="Path to experiment YAML")
     baseline.add_argument("--limit", type=int, default=None, help="Evaluate only the first N rows")
+    baseline.add_argument(
+        "--fallback-invalid-to-oos",
+        action="store_true",
+        help="Map unparsed/OOV generations to out_of_scope when computing metrics",
+    )
 
     train = subparsers.add_parser("train-sft", help="Run Phase 2 supervised QLoRA")
     train.add_argument("--config", required=True, help="Path to experiment YAML")
@@ -28,13 +33,22 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--adapter", required=True, help="Saved PEFT adapter directory")
     evaluate.add_argument("--split", choices=("val", "test"), default="val")
     evaluate.add_argument("--limit", type=int, default=None)
+    evaluate.add_argument(
+        "--fallback-invalid-to-oos",
+        action="store_true",
+        help="Map unparsed/OOV generations to out_of_scope when computing metrics",
+    )
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
     if args.command == "baseline":
-        run_dir = run_zero_shot(load_config(args.config), limit=args.limit)
+        run_dir = run_zero_shot(
+            load_config(args.config),
+            limit=args.limit,
+            fallback_invalid_to_oos=args.fallback_invalid_to_oos,
+        )
         print(f"Artifacts written to {run_dir}")
     elif args.command == "train-sft":
         run_dir = run_sft(
@@ -50,6 +64,7 @@ def main() -> None:
             args.adapter,
             split=args.split,
             limit=args.limit,
+            fallback_invalid_to_oos=args.fallback_invalid_to_oos,
         )
         print(f"Artifacts written to {run_dir}")
 

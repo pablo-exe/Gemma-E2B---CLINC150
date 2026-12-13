@@ -11,14 +11,12 @@ model:
   revision: 3e22461f65e89153144f8adb70e3b8c2cc9845a7
   quantization: 4bit
   dtype: bfloat16
-  device_map:
-    ? ''
-    : 0
+  device_map: {"": 0}
   offload_per_layer_embeddings: false
   text_only: true
 prompt:
-  include_label_descriptions: false
-  system: Classify the user request into one CLINC150 intent. Return only the lowercase
+  system: >-
+    Classify the user request into one CLINC150 intent. Return only the lowercase
     label with underscores. Valid labels were demonstrated during training.
 generation:
   max_new_tokens: 16

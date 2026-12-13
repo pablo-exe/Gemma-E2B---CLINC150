@@ -24,6 +24,7 @@ from gemma_clinc.model import GemmaClassifier
 from gemma_clinc.training import (
     _append_jsonl,
     _evaluate,
+    _git_commit,
     _prepare_qlora_model,
     optimizer_step_count,
     stratified_limit,
@@ -208,11 +209,13 @@ def run_training(
     dataset_path = download_dataset(config.dataset.source_url, config.dataset.cache_path)
     if digest(dataset_path) != manifest["dataset_sha256"]:
         raise ValueError("CLINC dataset differs from teacher export")
-    all_train = load_examples(dataset_path, "train", include_oos=True)
+    all_train = load_examples(dataset_path, "train", include_oos=config.dataset.include_oos)
     by_id = {e.id: e for e in all_train}
     if any(by_id.get(s["example"].id) != s["example"] for s in samples):
         raise ValueError("Teacher sample text/gold label differs from official train")
-    validation = stratified_limit(load_examples(dataset_path, "val", include_oos=True), eval_limit)
+    validation = stratified_limit(
+        load_examples(dataset_path, "val", include_oos=config.dataset.include_oos), eval_limit
+    )
     labels = labels_from_examples(all_train)
     planned_steps = optimizer_step_count(
         len(samples), training.epochs, training.gradient_accumulation_steps
@@ -256,6 +259,7 @@ def run_training(
             {
                 "identity": identity,
                 "started_at": datetime.now(UTC).isoformat(),
+                "git_commit": _git_commit(),
                 "pid": os.getpid(),
                 "gpu": torch.cuda.get_device_name(0),
                 "torch": torch.__version__,
@@ -272,10 +276,6 @@ def run_training(
         "validation_seconds": 0.0,
         "best_macro_f1": -1.0,
         "best_adapter": None,
-        "epoch_ce_sum": 0.0,
-        "epoch_kd_sum": 0.0,
-        "epoch_loss_sum": 0.0,
-        "epoch_samples": 0,
     }
     if resume:
         state = restore_checkpoint(run_dir, model, optimizer, scheduler)
@@ -339,10 +339,6 @@ def run_training(
             (loss / group_size).backward()
             numbers = (float(ce.detach()), float(kl.detach()), float(loss.detach()))
             group_metrics.append(numbers)
-            state["epoch_ce_sum"] += numbers[0]
-            state["epoch_kd_sum"] += numbers[1]
-            state["epoch_loss_sum"] += numbers[2]
-            state["epoch_samples"] += 1
             state["examples_seen"] += 1
             state["position"] = position + 1
             del output, logits, ce, kl, loss, ids, positions, targets, top_ids, top_logp, tail_logp
@@ -413,48 +409,46 @@ def run_training(
                 return
         adapter = run_dir / f"adapter_epoch_{epoch:03d}"
         model.save_pretrained(adapter)
-        validation_started = time.perf_counter()
-        write_json(
-            run_dir / "status.json",
-            {
-                "state": "validation",
-                "epoch": epoch,
-                "global_step": state["global_step"],
-                "pid": os.getpid(),
-            },
-        )
-        prediction_path = run_dir / f"validation_epoch_{epoch:03d}.jsonl"
-        temporary_predictions = prediction_path.with_suffix(".jsonl.tmp")
-        temporary_predictions.unlink(missing_ok=True)
-        metrics = _evaluate(
-            classifier,
-            validation,
-            labels,
-            config.prompt.system,
-            temporary_predictions,
-        )
-        temporary_predictions.replace(prediction_path)
-        state["validation_seconds"] += time.perf_counter() - validation_started
-        write_json(run_dir / f"validation_metrics_epoch_{epoch:03d}.json", metrics)
-        if metrics["macro_f1"] > state["best_macro_f1"]:
-            state["best_macro_f1"] = metrics["macro_f1"]
-            state["best_adapter"] = str(adapter.resolve())
+        if epoch % training.eval_every_epochs == 0:
+            validation_started = time.perf_counter()
             write_json(
-                run_dir / "best_adapter.json",
-                {"path": str(adapter.resolve()), "macro_f1": metrics["macro_f1"], "epoch": epoch},
+                run_dir / "status.json",
+                {
+                    "state": "validation",
+                    "epoch": epoch,
+                    "global_step": state["global_step"],
+                    "pid": os.getpid(),
+                },
             )
-        _append_jsonl(history, {"event": "epoch_end", "epoch": epoch, "validation": metrics})
-        print(f"Epoch {epoch} validation: {json.dumps(metrics)}", flush=True)
-        state.update(
-            {
-                "epoch": epoch + 1,
-                "position": 0,
-                "epoch_samples": 0,
-                "epoch_ce_sum": 0.0,
-                "epoch_kd_sum": 0.0,
-                "epoch_loss_sum": 0.0,
-            }
-        )
+            prediction_path = run_dir / f"validation_epoch_{epoch:03d}.jsonl"
+            temporary_predictions = prediction_path.with_suffix(".jsonl.tmp")
+            temporary_predictions.unlink(missing_ok=True)
+            metrics = _evaluate(
+                classifier,
+                validation,
+                labels,
+                config.prompt.system,
+                temporary_predictions,
+            )
+            temporary_predictions.replace(prediction_path)
+            state["validation_seconds"] += time.perf_counter() - validation_started
+            write_json(run_dir / f"validation_metrics_epoch_{epoch:03d}.json", metrics)
+            if metrics["macro_f1"] > state["best_macro_f1"]:
+                state["best_macro_f1"] = metrics["macro_f1"]
+                state["best_adapter"] = str(adapter.resolve())
+                write_json(
+                    run_dir / "best_adapter.json",
+                    {
+                        "path": str(adapter.resolve()),
+                        "macro_f1": metrics["macro_f1"],
+                        "epoch": epoch,
+                    },
+                )
+            _append_jsonl(history, {"event": "epoch_end", "epoch": epoch, "validation": metrics})
+            print(f"Epoch {epoch} validation: {json.dumps(metrics)}", flush=True)
+        else:
+            _append_jsonl(history, {"event": "epoch_end", "epoch": epoch})
+        state.update({"epoch": epoch + 1, "position": 0})
         previous_checkpoint = save_checkpoint(run_dir, model, optimizer, scheduler, dict(state))
     write_json(
         run_dir / "training_summary.json",

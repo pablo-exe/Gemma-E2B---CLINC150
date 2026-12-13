@@ -13,9 +13,10 @@ import torch.nn.functional as functional
 from bitsandbytes.nn import Linear4bit
 from peft import LoraConfig, get_peft_model
 
-from gemma_clinc.config import load_config
+from gemma_clinc.config import TrainingConfig, load_config
 from gemma_clinc.data import download_dataset, labels_from_examples, load_examples
 from gemma_clinc.model import GemmaClassifier
+from gemma_clinc.training import _text_config, select_lora_target_names
 
 
 def _gpu_used_mib() -> int:
@@ -36,10 +37,11 @@ def _mib(value: int) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="configs/phase1_zero_shot.yaml")
+    parser.add_argument("--config", default="configs/phase2_qlora_sft.yaml")
     args = parser.parse_args()
 
     config = load_config(args.config)
+    training = config.training or TrainingConfig()
     process = psutil.Process(os.getpid())
     baseline_rss = process.memory_info().rss
     baseline_mib = _gpu_used_mib()
@@ -53,24 +55,19 @@ def main() -> None:
     load_gpu_mib = _gpu_used_mib()
     system_available_after_load = psutil.virtual_memory().available
 
-    targets = [
-        name
-        for name, module in model.named_modules()
-        if isinstance(module, Linear4bit)
-        and ".language_model.layers." in name
-        and name.endswith(("q_proj", "v_proj"))
-    ]
+    targets = select_lora_target_names(model.named_modules(), Linear4bit, training.target_modules)
     for parameter in model.parameters():
         parameter.requires_grad = False
-    model.config.use_cache = False
-    model.gradient_checkpointing_enable()
-    model.enable_input_require_grads()
+    _text_config(model).use_cache = False
+    if training.gradient_checkpointing:
+        model.gradient_checkpointing_enable()
+        model.enable_input_require_grads()
     model = get_peft_model(
         model,
         LoraConfig(
-            r=8,
-            lora_alpha=16,
-            lora_dropout=0.05,
+            r=training.lora_rank,
+            lora_alpha=training.lora_alpha,
+            lora_dropout=training.lora_dropout,
             target_modules=targets,
             bias="none",
             task_type="CAUSAL_LM",
@@ -80,10 +77,7 @@ def main() -> None:
     dataset_path = download_dataset(config.dataset.source_url, config.dataset.cache_path)
     train_examples = load_examples(dataset_path, "train", include_oos=config.dataset.include_oos)
     known_labels = labels_from_examples(train_examples)
-    system_prompt = (
-        "Classify the user request into one CLINC150 intent. Return only the "
-        "lowercase label with underscores. Valid labels were demonstrated during training."
-    )
+    system_prompt = config.prompt.system
     tokenized_examples = [
         (
             len(
@@ -137,7 +131,7 @@ def main() -> None:
     )
     optimizer = torch.optim.AdamW(
         [parameter for parameter in model.parameters() if parameter.requires_grad],
-        lr=2e-4,
+        lr=training.learning_rate,
     )
 
     torch.cuda.synchronize()

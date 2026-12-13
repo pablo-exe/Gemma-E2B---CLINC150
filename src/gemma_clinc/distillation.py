@@ -183,7 +183,9 @@ def run(
     dataset_path = download_dataset(
         config["dataset"]["source_url"], Path(config["dataset"]["cache_path"])
     )
-    all_examples = load_examples(dataset_path, "train", include_oos=True)
+    all_examples = load_examples(
+        dataset_path, "train", include_oos=bool(config["dataset"].get("include_oos", True))
+    )
     labels = labels_from_examples(all_examples)
     if limit is None:
         examples = all_examples
@@ -361,7 +363,7 @@ def run(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("configs/teacher_logits.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/teacher_logits_modal.yaml"))
     parser.add_argument("--limit", type=int)
     parser.add_argument(
         "--prepare-only", action="store_true", help="Download data/tokenizers, no weights"

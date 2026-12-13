@@ -183,6 +183,8 @@ def _evaluate(
     labels: list[str],
     system_prompt: str,
     predictions_path: Path,
+    *,
+    fallback_invalid_to_oos: bool = False,
 ) -> dict[str, Any]:
     model = classifier.model
     was_training = model.training
@@ -213,7 +215,7 @@ def _evaluate(
     finally:
         text_config.use_cache = previous_cache
         model.train(was_training)
-    return compute_metrics(y_true, y_pred)
+    return compute_metrics(y_true, y_pred, fallback_invalid_to_oos=fallback_invalid_to_oos)
 
 
 def run_adapter_evaluation(
@@ -222,6 +224,7 @@ def run_adapter_evaluation(
     *,
     split: str = "val",
     limit: int | None = None,
+    fallback_invalid_to_oos: bool = False,
 ) -> Path:
     """Evaluate a saved Phase 2 adapter on validation or the held-out test split."""
     if split not in {"val", "test"}:
@@ -252,6 +255,7 @@ def run_adapter_evaluation(
         labels,
         config.prompt.system,
         predictions_path,
+        fallback_invalid_to_oos=fallback_invalid_to_oos,
     )
     _write_json(run_dir / "metrics.json", metrics)
     _write_json(
@@ -264,6 +268,7 @@ def run_adapter_evaluation(
             "adapter": str(adapter.resolve()),
             "split": split,
             "limit": limit,
+            "fallback_invalid_to_oos": fallback_invalid_to_oos,
             "n_examples": len(examples),
             "config": asdict(config),
         },
