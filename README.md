@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/pablo-exe/Gemma-E2B---CLINC150/actions/workflows/ci.yml/badge.svg)](https://github.com/pablo-exe/Gemma-E2B---CLINC150/actions/workflows/ci.yml)
 
-Empirical comparison of two generative post-training methods on **Gemma 4 E2B IT** (~2.3B effective parameters) over CLINC150 (150 in-scope intents + out-of-scope): **QLoRA SFT** and **offline teacher–student knowledge distillation (KD)** from Gemma 4 31B.
+I built this repo to test how far a ~2B generative model (Gemma 4 E2B IT) can be pushed on a structured classification task using two post-training approaches — QLoRA SFT and offline teacher–student knowledge distillation (KD) — and how close it gets to frontier models.
 
 > **Scope note:** CLINC150 is used here as an objective testbed to compare generative post-training methods. For a closed-set intent classifier in production, a lightweight encoder (e.g., DeBERTa/BERT) with confidence thresholding would be the first baseline.
 
@@ -16,9 +16,9 @@ Empirical comparison of two generative post-training methods on **Gemma 4 E2B IT
 | Gemma 4 E2B — QLoRA SFT | **94.50** | **92.85** | **95.38** | **85.39** | 9.05% |
 | Gemma 4 E2B — Teacher–student KD | 92.32 | 91.04 | 92.02 | 84.36 | 5.84% |
 
-> Evaluated on the frozen official test split (5,500 examples: 4,500 in-scope + 1,000 OOS) with matched 4-bit FP16 greedy inference and post-hoc closed-set fallback (`__invalid__ → out_of_scope`); `Raw Invalid` tracks unparsed hallucinations.
+> Evaluated on the the test split (5,500 examples: 4,500 in-scope + 1,000 OOS) using matched 4-bit FP16 inference. Invalid generations are mapped to out_of_scope to keep evaluation strictly closed-set while Raw invalid tracks unparsed hallucinations.
 
-**Raw protocol metrics, validation curves & error analysis →** [docs/results/test_evaluation.md](docs/results/test_evaluation.md)
+**Raw results & analysis →** [docs/results/test_evaluation.md](docs/results/test_evaluation.md)
 
 ### Key findings
 
