@@ -38,7 +38,6 @@ if modal.is_local():
             str(ROOT / "scripts/requirements-modal-training.lock.txt"),
             extra_options="--constraint /opt/training-constraints.txt",
         )
-        .pip_install("peft==0.20.0", extra_options="--constraint /opt/training-constraints.txt")
         .run_commands("python -m pip check")
         .env(
             {

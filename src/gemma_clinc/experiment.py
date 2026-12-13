@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import platform
 import random
+import subprocess
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,7 +33,29 @@ def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
         handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 
-def run_zero_shot(config: ExperimentConfig, *, limit: int | None = None) -> Path:
+def _git_commit() -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def run_zero_shot(
+    config: ExperimentConfig,
+    *,
+    limit: int | None = None,
+    fallback_invalid_to_oos: bool = False,
+) -> Path:
     """Run the zero-shot baseline and return its artifact directory."""
     random.seed(config.seed)
     dataset_path = download_dataset(config.dataset.source_url, config.dataset.cache_path)
@@ -56,9 +80,12 @@ def run_zero_shot(config: ExperimentConfig, *, limit: int | None = None) -> Path
         {
             "run_id": run_id,
             "started_at": datetime.now(UTC).isoformat(),
+            "git_commit": _git_commit(),
+            "dataset_sha256": _sha256(dataset_path),
             "python": platform.python_version(),
             "platform": platform.platform(),
             "limit": limit,
+            "fallback_invalid_to_oos": fallback_invalid_to_oos,
             "config": asdict(config),
         },
     )
@@ -85,9 +112,12 @@ def run_zero_shot(config: ExperimentConfig, *, limit: int | None = None) -> Path
         y_pred.append(prediction)
 
         if len(y_true) % config.output.checkpoint_every == 0:
-            _write_json(run_dir / "metrics.partial.json", compute_metrics(y_true, y_pred))
+            _write_json(
+                run_dir / "metrics.partial.json",
+                compute_metrics(y_true, y_pred, fallback_invalid_to_oos=fallback_invalid_to_oos),
+            )
 
-    metrics = compute_metrics(y_true, y_pred)
+    metrics = compute_metrics(y_true, y_pred, fallback_invalid_to_oos=fallback_invalid_to_oos)
     _write_json(run_dir / "metrics.json", metrics)
     partial_metrics = run_dir / "metrics.partial.json"
     if partial_metrics.exists():

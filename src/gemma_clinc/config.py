@@ -31,7 +31,6 @@ class ModelConfig:
 @dataclass(frozen=True)
 class PromptConfig:
     system: str
-    include_label_descriptions: bool = False
 
 
 @dataclass(frozen=True)

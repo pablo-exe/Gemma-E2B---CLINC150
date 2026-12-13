@@ -1,4 +1,4 @@
-# Linux CPython 3.11 resolution; GPU stack supplied by the RunPod template.
+# Linux CPython 3.11 teacher extraction dependencies; PyTorch CUDA stack installed separately.
 accelerate==1.14.0
 annotated-doc==0.0.5
 anyio==4.15.1

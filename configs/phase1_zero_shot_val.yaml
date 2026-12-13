@@ -18,7 +18,6 @@ model:
   text_only: true
 
 prompt:
-  include_label_descriptions: false
   system: >-
     You are an intent classification system. Select exactly one label from the
     allowed labels. Use out_of_scope only when none of the other labels applies.

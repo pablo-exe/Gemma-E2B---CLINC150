@@ -178,6 +178,7 @@ def pack(limit: int | None = None) -> dict:
 def download_archive(info: dict, name: str) -> Path:
     import hashlib
     import subprocess
+    import sys
 
     destination = ROOT / "artifacts/teacher_logits"
     destination.mkdir(parents=True, exist_ok=True)
@@ -191,9 +192,14 @@ def download_archive(info: dict, name: str) -> Path:
     temporary.replace(archive)
     with tarfile.open(archive) as handle:
         handle.extractall(destination, filter="data")
-    local_python = ROOT / ".venv/Scripts/python.exe"
-    if not local_python.exists():
-        raise RuntimeError("Local project .venv required for final artifact verification")
+    local_python = next(
+        (
+            candidate
+            for candidate in (ROOT / ".venv/bin/python", ROOT / ".venv/Scripts/python.exe")
+            if candidate.exists()
+        ),
+        Path(sys.executable),
+    )
     subprocess.run(
         [
             str(local_python),

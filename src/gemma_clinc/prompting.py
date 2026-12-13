@@ -41,19 +41,26 @@ def response_token_span(prompt_ids: list[int], full_ids: list[int]) -> tuple[int
 
 def parse_prediction(raw_output: str, labels: list[str]) -> str | None:
     """Extract one known label while rejecting ambiguous or malformed output."""
-    normalized = raw_output.strip().lower().replace("-", "_").replace(" ", "_")
-    normalized = normalized.strip("`'\".,:;!()[]{}")
+    cleaned = raw_output.strip().lower()
+    exact = cleaned.replace("-", "_").replace(" ", "_").strip("`'\".,:;!()[]{}")
     label_set = set(labels)
-    if normalized in label_set:
-        return normalized
+    if exact in label_set:
+        return exact
 
-    labelled = re.search(r"(?:intent|label)_*[:=]_*([a-z0-9_]+)", normalized)
-    if labelled and labelled.group(1) in label_set:
-        return labelled.group(1)
-
+    hyphen_normalized = cleaned.replace("-", "_")
     found = {
         label
         for label in labels
-        if re.search(rf"(?<![a-z0-9_]){re.escape(label)}(?![a-z0-9_])", normalized)
+        if re.search(rf"(?<![a-z0-9_]){re.escape(label)}(?![a-z0-9_])", hyphen_normalized)
     }
-    return next(iter(found)) if len(found) == 1 else None
+    if len(found) == 1:
+        return next(iter(found))
+    if len(found) > 1:
+        return None
+
+    labelled = re.search(r"(?:intent|label)\s*[:=]\s*([a-z0-9_ ]+)", hyphen_normalized)
+    if labelled:
+        candidate = "_".join(labelled.group(1).split())
+        if candidate in label_set:
+            return candidate
+    return None

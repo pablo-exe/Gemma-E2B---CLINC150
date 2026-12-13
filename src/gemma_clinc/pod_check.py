@@ -46,8 +46,6 @@ def check_environment(
         "quantization": quantization if not cpu_only else "none",
     }
     if not cpu_only:
-        if torch.__version__.split("+")[0] != "2.8.0" or torch.version.cuda != "12.8":
-            raise RuntimeError("Expected RunPod PyTorch 2.8.0 + CUDA 12.8")
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA unavailable")
         if not torch.cuda.is_bf16_supported():
