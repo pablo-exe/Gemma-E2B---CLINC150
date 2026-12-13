@@ -2,51 +2,60 @@
 
 [![CI](https://github.com/pablo-exe/Gemma-E2B---CLINC150/actions/workflows/ci.yml/badge.svg)](https://github.com/pablo-exe/Gemma-E2B---CLINC150/actions/workflows/ci.yml)
 
-I built this repo to test how far a ~2B generative model (Gemma 4 E2B IT) can be pushed on a structured classification task using two post-training approaches — QLoRA SFT and offline teacher–student knowledge distillation (KD) — and how close it gets to frontier models.
+Empirical comparison of two generative post-training methods on **Gemma 4 E2B IT** (~2.3B effective parameters) over CLINC150 (150 in-scope intents + out-of-scope): **QLoRA SFT** and **offline teacher–student knowledge distillation (KD)** from Gemma 4 31B.
 
-
-> **Scope note:** CLINC150 is used here as a clean, objective testbed to compare generative post-training methods. For a pure closed-set intent classifier in production, a lightweight encoder (e.g., BERT/DeBERTa) would be the first baseline.
+> **Scope note:** CLINC150 is used here as an objective testbed to compare generative post-training methods. For a closed-set intent classifier in production, a lightweight encoder (e.g., DeBERTa/BERT) with confidence thresholding would be the first baseline.
 
 ---
 
 ## Results
 
+Evaluated on the frozen official CLINC150 **test split** (5,500 examples: 4,500 in-scope + 1,000 OOS) using matched 4-bit FP16 greedy inference.
+
+### Raw protocol (unparsed generations counted as errors)
+
 | Setup | Macro-F1 ↑ | Accuracy ↑ | In-scope Acc ↑ | OOS F1 ↑ | Raw Invalid ↓ |
 |---|---:|---:|---:|---:|---:|
-| Gemma 4 E2B — Zero-shot | 67.07 | 64.24 | 72.24 | 41.84 | 3.84% |
+| Gemma 4 E2B — Zero-shot | 66.95 | 61.49 | 72.24 | 23.04 | **3.84%** |
+| Gemma 4 E2B — QLoRA SFT | **94.31** | 85.36 | **95.38** | 57.12 | 9.05% |
+| Gemma 4 E2B — Teacher–student KD | 92.24 | **86.51** | 92.02 | **71.25** | 5.84% |
+
+### Post-hoc closed-set fallback (`__invalid__ → out_of_scope`)
+
+| Setup | Macro-F1 ↑ | Accuracy ↑ | In-scope Acc ↑ | OOS F1 ↑ | Raw Invalid ↓ |
+|---|---:|---:|---:|---:|---:|
+| Gemma 4 E2B — Zero-shot | 67.07 | 64.24 | 72.24 | 41.84 | **3.84%** |
 | Gemma 4 E2B — QLoRA SFT | **94.50** | **92.85** | **95.38** | **85.39** | 9.05% |
-| Gemma 4 E2B — Teacher–student KD | 92.32 | 91.04 | 92.02 | 84.36 | **5.84%** |
+| Gemma 4 E2B — Teacher–student KD | 92.32 | 91.04 | 92.02 | 84.36 | 5.84% |
 
->Evaluated on the the test split (5,500 examples: 4,500 in-scope + 1,000 OOS) using matched 4-bit FP16 inference. Invalid generations are mapped to `out_of_scope` to keep evaluation strictly closed-set while `Raw invalid` tracks unparsed hallucinations.
-
-**Full results & analysis →** [docs/results/test_evaluation.md](docs/results/test_evaluation.md)
+**Validation progression, error breakdown & caveats →** [docs/results/test_evaluation.md](docs/results/test_evaluation.md)
 
 ### Key findings
 
-- **Why SFT's raw OOS recall looks low:** On 1,000 OOS queries, raw SFT only misclassifies `185` as in-scope intents (`98.05%` OOS precision) but invents `412` plausible out-of-vocabulary `snake_case` labels (e.g., `meaning_of_dream`, `cat_food`). Mapping invalid outputs to `out_of_scope` recovers that signal with zero retraining (`57.12 → 85.39` OOS F1).
-- **What 31B → 2B KD actually changes:** Distillation cuts `OOS → in-scope` confusions by **27.6%** (`185 → 134`) and lowers hallucinations (`9.05% → 5.84%`), but over-triggers `out_of_scope` on in-scope queries (`115` false positives vs. `8` in SFT), trading `-2.18` Macro-F1 for higher OOS recall.
-- **Prior shift is an inference-time problem:** CLINC150 shifts OOS prevalence from `0.66%` (train) to `18.18%` (test). Keeping training balanced and compensating via constrained decoding / threshold calibration is cleaner than distorting the training distribution.
+- **Why SFT's raw OOS recall drops:** On the 1,000 test OOS queries, raw SFT misclassifies only `185` as in-scope intents (`98.05%` raw OOS precision), but invents `412` plausible out-of-vocabulary `snake_case` labels (e.g., `meaning_of_dream`, `cat_food`). Mapping unparsed outputs to `out_of_scope` (`--fallback-invalid-to-oos`) recovers that signal without retraining (`57.12 → 85.39` OOS F1), at the cost of also routing `86` invalid in-scope outputs to `out_of_scope`.
+- **What 31B → 2B KD actually changes:** Distilling from zero-shot Gemma 4 31B cuts `OOS → in-scope` confusions by **27.6%** (`185 → 134`) and lowers hallucinations (`9.05% → 5.84%`), outperforming raw SFT on OOS F1 (`71.25` vs. `57.12`). However, the unfine-tuned teacher over-triggers `out_of_scope` on in-scope queries (`115` false positives vs. `8` in SFT), trading `-2.07` raw Macro-F1 (`-3.36` in-scope accuracy) for higher OOS recall.
+- **OOS prior shift & open-set boundary:** CLINC150 shifts OOS prevalence from `0.66%` (`train`, 100/15,100) to `18.18%` (`test`, 1,000/5,500). Enforcing the 151-label vocabulary via constrained decoding and calibrating OOS rejection at inference time addresses this more cleanly than unconstrained generation.
 
 ---
 
 ## Post-Training Pipelines
 
-### 1. QLoRA SFT (Local GPU, 2.3 GB peak VRAM)
-Response-only supervised fine-tuning on the 15,100 official training examples (loss masked on prompt tokens, computed only on the target label), with checkpoints selected by validation Macro-F1 over 3 epochs. Fits on a consumer RTX 4070 Laptop GPU by offloading per-layer embeddings to system RAM and dropping unused multimodal towers.
+### 1. QLoRA SFT (Local GPU, ~2.3 GiB peak VRAM)
+Response-only supervised fine-tuning on the 15,100 official training examples (loss masked on prompt tokens, computed only on the target label and turn terminator), with checkpoints selected by validation Macro-F1 over 3 epochs. Fits on an 8 GB RTX 4070 Laptop GPU by offloading Gemma 4's 4.38 GiB per-layer embedding (PLE) table to system RAM and dropping unused vision/audio towers.
 
 - Memory profile: [docs/hardware_memory_profile.md](docs/hardware_memory_profile.md)
 
 ### 2. Offline Teacher–Student KD (Modal A100 → L4)
-To avoid holding a 31B teacher in VRAM alongside the student, distillation is decoupled into two offline stages:
+To avoid holding a 31B teacher in VRAM alongside the student, distillation is split into two offline stages:
 
 ```mermaid
 flowchart LR
-    T["Gemma 4 31B Teacher\nBF16, Modal A100 80 GB"] -->|"15,100 train examples"| L["Sparse Logit Archive\ntop-128 log-probs + residual, T=2"]
-    L -->|"CE + KL response-only loss"| S["Gemma 4 E2B Student\nQLoRA BF16, Modal L4, 3 epochs"]
+    T["Gemma 4 31B Teacher\nBF16, Modal A100 80 GB"] -->|"15,100 train examples"| L["Sparse Logit Archive\ntop-128 log-probs + tail mass, T=2"]
+    L -->|"CE + grouped KL (response-only)"| S["Gemma 4 E2B Student\nQLoRA BF16, Modal L4, 3 epochs"]
 ```
 
 - Configs: [`configs/teacher_logits_modal.yaml`](configs/teacher_logits_modal.yaml) · [`configs/distillation_qlora_gpu.yaml`](configs/distillation_qlora_gpu.yaml)
-- Full test metrics & error analysis: [docs/results/test_evaluation.md](docs/results/test_evaluation.md)
+- Full metrics & provenance: [docs/results/test_evaluation.md](docs/results/test_evaluation.md)
 
 ---
 
@@ -63,8 +72,7 @@ flowchart LR
 ```text
 .
 ├── configs/           # YAML configs for zero-shot, QLoRA SFT, teacher logits, and KD
-├── docs/              # Experiment protocol, VRAM profile, and full test evaluation
-├── notebooks/         # Cell-by-cell walkthroughs for zero-shot and QLoRA SFT
+├── docs/              # Experiment protocol, VRAM profile, and test evaluation
 ├── scripts/           # Modal A100/L4 jobs, teacher logit extraction, and VRAM profiler
 ├── src/gemma_clinc/   # Core package (data, prompting, modeling, SFT/KD training, eval)
 ├── tests/             # CPU-only unit tests (no model downloads required)
@@ -92,6 +100,12 @@ uv run gemma-clinc train-sft \
   --train-limit 1510 \
   --eval-limit 302 \
   --max-steps 95
+
+# Evaluate a saved adapter (add --fallback-invalid-to-oos for closed-set post-hoc eval)
+uv run gemma-clinc evaluate-adapter \
+  --config configs/phase2_qlora_sft.yaml \
+  --adapter <path-to-adapter> \
+  --split test
 ```
 
 CPU-only tests and linting:
@@ -106,11 +120,9 @@ uv run ruff check .
 
 ## Next Steps
 
-- **Constrained decoding & calibration:** Enforce the 151-label vocabulary via trie/FSM decoding and tune OOS probability thresholding on validation.
-- **Matched BF16 SFT baseline:** Re-run QLoRA SFT in BF16 (matching KD's training precision) to isolate the distillation objective cleanly.
+- **Constrained decoding & calibration:** Enforce the 151-label vocabulary via trie/FSM decoding and tune OOS probability thresholding with prior-shift adjustment.
+- **Controlled BF16 SFT & teacher audit:** Re-run QLoRA SFT in BF16 (matching KD's training precision and eval dtype) and measure zero-shot 31B teacher accuracy on `val` to isolate the distillation objective cleanly.
 - **Hard-negative OOS / DPO:** Target the remaining `OOS → in-scope` confusions (`185` SFT / `134` KD) with near-domain hard-negative OOS pairs.
-
-*Details in [docs/results/test_evaluation.md](docs/results/test_evaluation.md#4-known-caveats--planned-next-iteration).*
 
 ## Data & Model Access
 

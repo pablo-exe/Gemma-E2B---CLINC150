@@ -26,7 +26,7 @@ The instruction-tuned student receives:
 2. The complete alphabetically sorted label vocabulary.
 3. One user utterance.
 
-Generation is greedy with thinking disabled. The parser accepts a single known label or a simple `intent:`/`label:` wrapper. Unknown, empty and ambiguous generations are counted as invalid predictions and therefore as errors.
+Generation is greedy with thinking disabled. The parser accepts an exact known label, an `intent:`/`label:` wrapper, or a single unambiguous label match. Unknown, empty and multi-label generations are counted as invalid predictions and therefore as errors.
 
 The baseline uses no CLINC150 demonstrations, descriptions or teacher outputs.
 
@@ -58,6 +58,8 @@ The primary metric is macro-F1 over the 151 expected classes. Secondary metrics 
 - Binary OOS precision, recall and F1.
 - Invalid-output rate.
 - Top 20 ordered confusion pairs.
+
+Raw metrics (counting unparsed generations as errors) are primary. Optional closed-set evaluation (`--fallback-invalid-to-oos`, mapping unparsed outputs to `out_of_scope`) is reported only as a secondary diagnostic alongside the raw invalid-output rate.
 
 Every reported score must identify the Git commit, configuration file, model revision when available, and number of evaluated examples.
 
