@@ -10,25 +10,15 @@ Empirical comparison of two generative post-training methods on **Gemma 4 E2B IT
 
 ## Results
 
-Evaluated on the frozen official CLINC150 **test split** (5,500 examples: 4,500 in-scope + 1,000 OOS) using matched 4-bit FP16 greedy inference.
-
-### Raw protocol (unparsed generations counted as errors)
-
-| Setup | Macro-F1 ↑ | Accuracy ↑ | In-scope Acc ↑ | OOS F1 ↑ | Raw Invalid ↓ |
-|---|---:|---:|---:|---:|---:|
-| Gemma 4 E2B — Zero-shot | 66.95 | 61.49 | 72.24 | 23.04 | **3.84%** |
-| Gemma 4 E2B — QLoRA SFT | **94.31** | 85.36 | **95.38** | 57.12 | 9.05% |
-| Gemma 4 E2B — Teacher–student KD | 92.24 | **86.51** | 92.02 | **71.25** | 5.84% |
-
-### Post-hoc closed-set fallback (`__invalid__ → out_of_scope`)
-
 | Setup | Macro-F1 ↑ | Accuracy ↑ | In-scope Acc ↑ | OOS F1 ↑ | Raw Invalid ↓ |
 |---|---:|---:|---:|---:|---:|
 | Gemma 4 E2B — Zero-shot | 67.07 | 64.24 | 72.24 | 41.84 | **3.84%** |
 | Gemma 4 E2B — QLoRA SFT | **94.50** | **92.85** | **95.38** | **85.39** | 9.05% |
 | Gemma 4 E2B — Teacher–student KD | 92.32 | 91.04 | 92.02 | 84.36 | 5.84% |
 
-**Validation progression, error breakdown & caveats →** [docs/results/test_evaluation.md](docs/results/test_evaluation.md)
+> Evaluated on the frozen official test split (5,500 examples: 4,500 in-scope + 1,000 OOS) with matched 4-bit FP16 greedy inference and post-hoc closed-set fallback (`__invalid__ → out_of_scope`); `Raw Invalid` tracks unparsed hallucinations.
+
+**Raw protocol metrics, validation curves & error analysis →** [docs/results/test_evaluation.md](docs/results/test_evaluation.md)
 
 ### Key findings
 
