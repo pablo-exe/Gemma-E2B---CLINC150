@@ -12,7 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-from gemma_clinc.distillation import save_example, sparse_distribution, verify_example, write_json
+from gemma_clinc.distillation import save_example, sparse_distribution, verify_example
+from gemma_clinc.io import write_json
 
 
 def check_environment(

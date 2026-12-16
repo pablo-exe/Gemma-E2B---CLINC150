@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import platform
 import random
-import subprocess
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict
@@ -19,8 +16,15 @@ import numpy as np
 from tqdm import tqdm
 
 from gemma_clinc.config import ExperimentConfig, TrainingConfig
-from gemma_clinc.data import Example, download_dataset, labels_from_examples, load_examples
-from gemma_clinc.distillation import digest, grouped_kd_loss, json_hash, load_targets
+from gemma_clinc.data import (
+    Example,
+    download_dataset,
+    labels_from_examples,
+    load_examples,
+    stratified_limit,
+)
+from gemma_clinc.distillation import grouped_kd_loss, load_targets
+from gemma_clinc.io import append_jsonl, git_commit, json_hash, sha256, write_json
 from gemma_clinc.metrics import compute_metrics
 from gemma_clinc.model import GemmaClassifier
 from gemma_clinc.prompting import build_sft_messages, encode_gold, parse_prediction
@@ -49,66 +53,6 @@ def select_lora_target_names(
     if not names:
         raise ValueError(f"no quantized LoRA targets matched {requested_suffixes!r}")
     return names
-
-
-def _write_json(path: Path, payload: Any) -> None:
-    path.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n",
-        encoding="utf-8",
-    )
-
-
-def _append_jsonl(path: Path, payload: dict[str, Any]) -> None:
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
-
-
-def _git_commit() -> str | None:
-    try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
-        ).strip()
-    except (OSError, subprocess.CalledProcessError):
-        return None
-
-
-def _sha256(path: Path) -> str:
-    digest_hash = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest_hash.update(chunk)
-    return digest_hash.hexdigest()
-
-
-def stratified_limit(
-    examples: list[Example], limit: int | None, name: str = "limit"
-) -> list[Example]:
-    """Return a deterministic round-robin subset across all labels."""
-    if limit is None:
-        return examples
-    if limit < 1:
-        raise ValueError(f"{name} must be a positive integer")
-    if limit >= len(examples):
-        return examples
-
-    buckets: dict[str, list[Example]] = {}
-    for example in examples:
-        buckets.setdefault(example.label, []).append(example)
-    offsets = dict.fromkeys(buckets, 0)
-    selected: list[Example] = []
-    while len(selected) < limit:
-        added = False
-        for label, bucket in buckets.items():
-            offset = offsets[label]
-            if offset < len(bucket):
-                selected.append(bucket[offset])
-                offsets[label] += 1
-                added = True
-                if len(selected) == limit:
-                    break
-        if not added:
-            break
-    return selected
 
 
 def _text_config(model: Any) -> Any:
@@ -189,7 +133,7 @@ def evaluate_classifier(
             messages = build_sft_messages(example.text, system_prompt)
             raw_output = classifier.predict(messages)
             prediction = parse_prediction(raw_output, labels)
-            _append_jsonl(
+            append_jsonl(
                 predictions_path,
                 {
                     "id": example.id,
@@ -247,14 +191,14 @@ def run_adapter_evaluation(
         predictions_path,
         fallback_invalid_to_oos=fallback_invalid_to_oos,
     )
-    _write_json(run_dir / "metrics.json", metrics)
-    _write_json(
+    write_json(run_dir / "metrics.json", metrics)
+    write_json(
         run_dir / "run_metadata.json",
         {
             "run_id": run_id,
             "evaluated_at": datetime.now(UTC).isoformat(),
-            "git_commit": _git_commit(),
-            "dataset_sha256": _sha256(dataset_path),
+            "git_commit": git_commit(),
+            "dataset_sha256": sha256(dataset_path),
             "adapter": str(adapter.resolve()),
             "split": split,
             "limit": limit,
@@ -320,7 +264,7 @@ def _train_loop(
     run_dir = config.output.root_dir / f"{config.name}_{run_id}"
     run_dir.mkdir(parents=True, exist_ok=False)
     history_path = run_dir / "training_history.jsonl"
-    _write_json(run_dir / "label_vocabulary.json", labels)
+    write_json(run_dir / "label_vocabulary.json", labels)
 
     model = classifier.model
     parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
@@ -329,7 +273,7 @@ def _train_loop(
     metadata: dict[str, Any] = {
         "run_id": run_id,
         "started_at": datetime.now(UTC).isoformat(),
-        "git_commit": _git_commit(),
+        "git_commit": git_commit(),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "train_examples": len(train_items),
@@ -340,7 +284,7 @@ def _train_loop(
     }
     if extra_metadata:
         metadata.update(extra_metadata)
-    _write_json(run_dir / "run_metadata.json", metadata)
+    write_json(run_dir / "run_metadata.json", metadata)
 
     optimizer = torch.optim.AdamW(
         parameters,
@@ -419,7 +363,7 @@ def _train_loop(
                         "elapsed_seconds": time.perf_counter() - started,
                         **_cuda_peak_mib(),
                     }
-                    _append_jsonl(history_path, record)
+                    append_jsonl(history_path, record)
                     progress.set_postfix(loss=f"{record['mean_epoch_loss']:.4f}")
                 group_metrics.clear()
                 if max_steps is not None and global_step >= max_steps:
@@ -445,12 +389,12 @@ def _train_loop(
                 config.prompt.system,
                 predictions_path,
             )
-            _write_json(run_dir / f"validation_metrics_epoch_{epoch:03d}.json", validation_metrics)
+            write_json(run_dir / f"validation_metrics_epoch_{epoch:03d}.json", validation_metrics)
             epoch_record["validation"] = validation_metrics
             if validation_metrics["macro_f1"] > best_macro_f1:
                 best_macro_f1 = validation_metrics["macro_f1"]
                 best_adapter = str(adapter_dir)
-        _append_jsonl(history_path, epoch_record)
+        append_jsonl(history_path, epoch_record)
         if stop_training:
             break
 
@@ -463,7 +407,7 @@ def _train_loop(
         **_cuda_peak_mib(),
         "elapsed_seconds": time.perf_counter() - started,
     }
-    _write_json(run_dir / "training_summary.json", summary)
+    write_json(run_dir / "training_summary.json", summary)
     return run_dir
 
 
@@ -517,7 +461,7 @@ def run_sft(
             "mode": "sft",
             "train_limit": train_limit,
             "eval_limit": eval_limit,
-            "dataset_sha256": _sha256(dataset_path),
+            "dataset_sha256": sha256(dataset_path),
         },
     )
 
@@ -550,7 +494,7 @@ def run_kd(
         raise ValueError("Student prompt differs from exported targets")
 
     dataset_path = download_dataset(config.dataset.source_url, config.dataset.cache_path)
-    if digest(dataset_path) != manifest["dataset_sha256"]:
+    if sha256(dataset_path) != manifest["dataset_sha256"]:
         raise ValueError("CLINC dataset differs from teacher export")
     all_train = load_examples(dataset_path, "train", include_oos=config.dataset.include_oos)
     by_id = {example.id: example for example in all_train}
@@ -611,6 +555,6 @@ def run_kd(
             "train_limit": train_limit,
             "eval_limit": eval_limit,
             "dataset_sha256": manifest["dataset_sha256"],
-            "teacher_manifest_sha256": digest(kd.teacher_data_dir / "manifest.json"),
+            "teacher_manifest_sha256": sha256(kd.teacher_data_dir / "manifest.json"),
         },
     )

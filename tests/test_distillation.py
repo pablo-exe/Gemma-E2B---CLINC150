@@ -5,14 +5,13 @@ import pytest
 
 from gemma_clinc.distillation import (
     assert_tokenizers_match,
-    digest,
     save_example,
     sparse_distribution,
     validate_config,
     verify_example,
     verify_run,
-    write_json,
 )
+from gemma_clinc.io import sha256, write_json
 
 
 def test_sparse_distribution_preserves_tail_and_temperature():
@@ -70,7 +69,7 @@ def test_atomic_artifact_verification_and_corruption(tmp_path):
     write_json(tmp_path / "manifest.json", {"expected_examples": 1})
     write_json(tmp_path / "summary.json", {"complete": True, "completed": 1})
     (tmp_path / "examples.jsonl").write_text(
-        json.dumps({"id": "train-00000", "sha256": digest(path)}) + "\n"
+        json.dumps({"id": "train-00000", "sha256": sha256(path)}) + "\n"
     )
     verify_run(tmp_path)
     with path.open("ab") as handle:

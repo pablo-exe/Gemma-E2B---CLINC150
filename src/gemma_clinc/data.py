@@ -62,3 +62,34 @@ def labels_from_examples(examples: list[Example]) -> list[str]:
     if any(example.label == OOS_LABEL for example in examples):
         labels.append(OOS_LABEL)
     return labels
+
+
+def stratified_limit(
+    examples: list[Example], limit: int | None, name: str = "limit"
+) -> list[Example]:
+    """Return a deterministic round-robin subset across all labels."""
+    if limit is None:
+        return examples
+    if limit < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    if limit >= len(examples):
+        return examples
+
+    buckets: dict[str, list[Example]] = {}
+    for example in examples:
+        buckets.setdefault(example.label, []).append(example)
+    offsets = dict.fromkeys(buckets, 0)
+    selected: list[Example] = []
+    while len(selected) < limit:
+        added = False
+        for label, bucket in buckets.items():
+            offset = offsets[label]
+            if offset < len(bucket):
+                selected.append(bucket[offset])
+                offsets[label] += 1
+                added = True
+                if len(selected) == limit:
+                    break
+        if not added:
+            break
+    return selected

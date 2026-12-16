@@ -100,7 +100,8 @@ def extract(limit: int | None = None) -> dict:
 
     import torch
 
-    from gemma_clinc.distillation import run, write_json
+    from gemma_clinc.distillation import run
+    from gemma_clinc.io import write_json
     from gemma_clinc.pod_check import check_environment
 
     os.chdir("/opt")
@@ -137,7 +138,7 @@ def pack(limit: int | None = None) -> dict:
     import io
     from concurrent.futures import ThreadPoolExecutor
 
-    from gemma_clinc.distillation import digest
+    from gemma_clinc.io import sha256
 
     os.chdir("/opt")
     data_volume.reload()
@@ -172,7 +173,7 @@ def pack(limit: int | None = None) -> dict:
                 if index % 1000 == 0:
                     print(f"Packed {index + 1}/{len(files)} files", flush=True)
     data_volume.commit()
-    return {"archive": archive.name, "sha256": digest(archive), "bytes": archive.stat().st_size}
+    return {"archive": archive.name, "sha256": sha256(archive), "bytes": archive.stat().st_size}
 
 
 def download_archive(info: dict, name: str) -> Path:

@@ -7,11 +7,9 @@ Sparse probabilities are normalized over the full vocabulary at a fixed T.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.metadata
 import json
 import math
-import subprocess
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -21,22 +19,15 @@ import numpy as np
 import yaml
 from tqdm import tqdm
 
-from gemma_clinc.data import Example, download_dataset, labels_from_examples, load_examples
+from gemma_clinc.data import (
+    Example,
+    download_dataset,
+    labels_from_examples,
+    load_examples,
+    stratified_limit,
+)
+from gemma_clinc.io import git_commit, json_hash, sha256, write_json
 from gemma_clinc.prompting import build_messages, build_sft_messages, encode_gold
-
-
-def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def json_hash(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-
-
-def write_json(path: Path, value: Any) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    temporary.replace(path)
 
 
 def validate_config(config: dict) -> None:
@@ -146,8 +137,6 @@ def grouped_kd_loss(
 
 def load_targets(directory: Path, limit: int | None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Load and checksum-verify sparse teacher distributions for training."""
-    from gemma_clinc.training import stratified_limit
-
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
     if not summary["complete"] or summary["completed"] != manifest["expected_examples"]:
@@ -165,7 +154,7 @@ def load_targets(directory: Path, limit: int | None) -> tuple[list[dict[str, Any
         if record["id"] not in selected:
             continue
         path = directory / "samples" / f"{record['id']}.npz"
-        if digest(path) != record["sha256"]:
+        if sha256(path) != record["sha256"]:
             raise ValueError(f"Teacher checksum mismatch: {path}")
         verify_example(path)
         with np.load(path, allow_pickle=False) as data:
@@ -200,7 +189,7 @@ def verify_run(directory: Path) -> None:
         raise ValueError("Invalid example count or duplicate IDs")
     for record in tqdm(records, desc="Verify"):
         path = directory / "samples" / f"{record['id']}.npz"
-        if digest(path) != record["sha256"]:
+        if sha256(path) != record["sha256"]:
             raise ValueError(f"Checksum mismatch: {path}")
         metadata = verify_example(path)
         if metadata["example"]["id"] != record["id"]:
@@ -241,12 +230,7 @@ def run(
         dataset_path, "train", include_oos=bool(config["dataset"].get("include_oos", True))
     )
     labels = labels_from_examples(all_examples)
-    if limit is None:
-        examples = all_examples
-    else:
-        from gemma_clinc.training import stratified_limit
-
-        examples = stratified_limit(all_examples, limit)
+    examples = stratified_limit(all_examples, limit)
     tokenizers = {
         key: AutoTokenizer.from_pretrained(config[key]["id"], revision=revisions[key])
         for key in ("teacher", "student")
@@ -278,7 +262,7 @@ def run(
         "format_version": 1,
         "config": config,
         "revisions": revisions,
-        "dataset_sha256": digest(dataset_path),
+        "dataset_sha256": sha256(dataset_path),
         "vocab_sha256": vocab_hash,
         "expected_examples": len(examples),
         "example_ids_sha256": json_hash([e.id for e in examples]),
@@ -358,13 +342,8 @@ def run(
                 )
             },
         }
-        try:
-            runtime["git_commit"] = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
-            ).strip()
-        except (OSError, subprocess.CalledProcessError):
-            runtime["git_commit"] = None
-        runtime["extractor_sha256"] = digest(Path(__file__))
+        runtime["git_commit"] = git_commit()
+        runtime["extractor_sha256"] = sha256(Path(__file__))
         identity["runtime"] = runtime
         if old and old.get("runtime") is not None and old["runtime"] != runtime:
             raise ValueError("Runtime changed; resume with original environment or a new directory")
@@ -392,7 +371,7 @@ def run(
     for example, _ in prepared:
         path = samples / f"{example.id}.npz"
         verify_example(path, {"example": asdict(example), "run_hash": run_hash})
-        index.append({**asdict(example), "sha256": digest(path)})
+        index.append({**asdict(example), "sha256": sha256(path)})
     temporary = directory / "examples.jsonl.tmp"
     temporary.write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in index), encoding="utf-8"
