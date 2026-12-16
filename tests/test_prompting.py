@@ -19,17 +19,17 @@ def test_build_messages_contains_query_and_every_label():
     assert all(label in messages[1]["content"] for label in LABELS)
 
 
-def test_parse_prediction_accepts_exact_label():
+def test_parse_prediction_accepts_exact_and_normalized_label():
     assert parse_prediction("card_arrival", LABELS) == "card_arrival"
+    assert parse_prediction(" `Card-Arrival`. ", LABELS) == "card_arrival"
+    assert parse_prediction("cash withdrawal", LABELS) == "cash_withdrawal"
 
 
-def test_parse_prediction_accepts_common_wrapper():
-    assert parse_prediction("Intent: cash_withdrawal.", LABELS) == "cash_withdrawal"
-
-
-def test_parse_prediction_rejects_unknown_or_ambiguous_output():
+def test_parse_prediction_rejects_unknown_wrappers_or_prose():
     assert parse_prediction("something_else", LABELS) is None
+    assert parse_prediction("Intent: cash_withdrawal.", LABELS) is None
     assert parse_prediction("card_arrival or cash_withdrawal", LABELS) is None
+    assert parse_prediction("please check card_arrival now", LABELS) is None
 
 
 def test_build_sft_messages_contains_system_and_raw_query():

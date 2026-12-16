@@ -61,6 +61,7 @@ def main() -> None:
     known_labels = labels_from_examples(train_examples)
     system_prompt = config.prompt.system
     tokenizer = getattr(classifier.processor, "tokenizer", classifier.processor)
+
     def token_length(item: object) -> int:
         messages = build_sft_messages(item.text, system_prompt)
         return len(encode_gold(tokenizer, messages, item.label)[0])

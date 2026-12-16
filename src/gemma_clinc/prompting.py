@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 
@@ -55,27 +54,7 @@ def encode_gold(tokenizer: Any, messages: list[dict[str, str]], gold: str) -> tu
 
 
 def parse_prediction(raw_output: str, labels: list[str]) -> str | None:
-    """Extract one known label while rejecting ambiguous or malformed output."""
-    cleaned = raw_output.strip().lower()
-    exact = cleaned.replace("-", "_").replace(" ", "_").strip("`'\".,:;!()[]{}")
-    label_set = set(labels)
-    if exact in label_set:
-        return exact
-
-    hyphen_normalized = cleaned.replace("-", "_")
-    found = {
-        label
-        for label in labels
-        if re.search(rf"(?<![a-z0-9_]){re.escape(label)}(?![a-z0-9_])", hyphen_normalized)
-    }
-    if len(found) == 1:
-        return next(iter(found))
-    if len(found) > 1:
-        return None
-
-    labelled = re.search(r"(?:intent|label)\s*[:=]\s*([a-z0-9_ ]+)", hyphen_normalized)
-    if labelled:
-        candidate = "_".join(labelled.group(1).split())
-        if candidate in label_set:
-            return candidate
-    return None
+    """Return the matching known label after basic normalization, or None."""
+    normalized = raw_output.strip().lower().strip("`'\".,:;!()[]{}").strip()
+    normalized = normalized.replace("-", "_").replace(" ", "_")
+    return normalized if normalized in set(labels) else None
