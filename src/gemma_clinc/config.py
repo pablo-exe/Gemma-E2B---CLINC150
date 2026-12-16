@@ -71,6 +71,19 @@ class TrainingConfig:
 
 
 @dataclass(frozen=True)
+class DistillationConfig:
+    teacher_data_dir: Path
+    alpha: float = 0.5
+    temperature: float = 2.0
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.alpha <= 1:
+            raise ValueError("distillation.alpha must be in [0, 1]")
+        if self.temperature <= 0:
+            raise ValueError("distillation.temperature must be positive")
+
+
+@dataclass(frozen=True)
 class OutputConfig:
     root_dir: Path
     checkpoint_every: int = 25
@@ -86,6 +99,7 @@ class ExperimentConfig:
     generation: GenerationConfig
     output: OutputConfig
     training: TrainingConfig | None = None
+    distillation: DistillationConfig | None = None
 
 
 def load_config(path: str | Path) -> ExperimentConfig:
@@ -102,6 +116,15 @@ def load_config(path: str | Path) -> ExperimentConfig:
         if "target_modules" in training_values:
             training_values["target_modules"] = tuple(training_values["target_modules"])
         training = TrainingConfig(**training_values)
+
+    distillation_raw = raw.get("distillation")
+    distillation = None
+    if distillation_raw is not None:
+        distillation = DistillationConfig(
+            teacher_data_dir=Path(distillation_raw["teacher_data_dir"]),
+            alpha=float(distillation_raw.get("alpha", 0.5)),
+            temperature=float(distillation_raw.get("temperature", 2.0)),
+        )
 
     return ExperimentConfig(
         name=experiment["name"],
@@ -120,4 +143,5 @@ def load_config(path: str | Path) -> ExperimentConfig:
             checkpoint_every=int(raw["output"].get("checkpoint_every", 25)),
         ),
         training=training,
+        distillation=distillation,
     )

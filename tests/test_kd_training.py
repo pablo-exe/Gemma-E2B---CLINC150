@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from gemma_clinc.kd_training import grouped_kd_loss
+from gemma_clinc.distillation import grouped_kd_loss
 
 
 def test_grouped_kl_matches_analytic_distribution_and_has_gradients():

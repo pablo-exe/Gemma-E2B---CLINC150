@@ -21,7 +21,7 @@ import numpy as np
 import yaml
 from tqdm import tqdm
 
-from gemma_clinc.data import download_dataset, labels_from_examples, load_examples
+from gemma_clinc.data import Example, download_dataset, labels_from_examples, load_examples
 from gemma_clinc.prompting import build_messages, build_sft_messages, encode_gold
 
 
@@ -109,6 +109,80 @@ def verify_example(path: Path, expected: dict | None = None) -> dict:
             if not np.array_equal(tokens[positions], targets):
                 raise ValueError(f"Target alignment mismatch: {path}")
     return metadata
+
+
+def grouped_kd_loss(
+    student_logits: Any,
+    topk_ids: Any,
+    teacher_log_probs: Any,
+    teacher_tail_log_prob: Any,
+    temperature: float,
+) -> Any:
+    """Forward KL on teacher-selected tokens + their complement; token mean.
+
+    The student tail is computed directly in log space, not as 1 minus a rounded
+    probability sum. T^2 scaling is applied by the caller, not here.
+    """
+    import torch
+    import torch.nn.functional as functional
+
+    if temperature <= 0 or not math.isfinite(temperature):
+        raise ValueError("temperature must be finite and positive")
+    if student_logits.shape[:-1] != topk_ids.shape[:-1]:
+        raise ValueError("Student/teacher response positions differ")
+    if topk_ids.shape != teacher_log_probs.shape:
+        raise ValueError("Teacher top-k shapes differ")
+    if teacher_tail_log_prob.shape != student_logits.shape[:-1]:
+        raise ValueError("Teacher tail shape differs")
+    if topk_ids.shape[-1] >= student_logits.shape[-1]:
+        raise ValueError("Teacher top-k must leave a nonempty tail")
+    log_probs = functional.log_softmax(student_logits.float() / temperature, dim=-1)
+    student_top = log_probs.gather(-1, topk_ids)
+    student_tail = torch.logsumexp(log_probs.scatter(-1, topk_ids, -torch.inf), dim=-1)
+    top = (teacher_log_probs.exp() * (teacher_log_probs - student_top)).sum(-1)
+    tail = teacher_tail_log_prob.exp() * (teacher_tail_log_prob - student_tail)
+    return (top + tail).mean()
+
+
+def load_targets(directory: Path, limit: int | None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Load and checksum-verify sparse teacher distributions for training."""
+    from gemma_clinc.training import stratified_limit
+
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+    if not summary["complete"] or summary["completed"] != manifest["expected_examples"]:
+        raise ValueError("Teacher export is incomplete")
+    records = [
+        json.loads(line)
+        for line in (directory / "examples.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    if len(records) != manifest["expected_examples"] or any(r["split"] != "train" for r in records):
+        raise ValueError("Invalid teacher index; only train targets are permitted")
+    examples = [Example(**{k: r[k] for k in ("id", "text", "label", "split")}) for r in records]
+    selected = {e.id for e in stratified_limit(examples, limit)}
+    samples: list[dict[str, Any]] = []
+    for record in tqdm(records, desc="Load teacher targets", unit="example", mininterval=2):
+        if record["id"] not in selected:
+            continue
+        path = directory / "samples" / f"{record['id']}.npz"
+        if digest(path) != record["sha256"]:
+            raise ValueError(f"Teacher checksum mismatch: {path}")
+        verify_example(path)
+        with np.load(path, allow_pickle=False) as data:
+            sample: dict[str, Any] = {
+                key: data[key].copy()
+                for key in (
+                    "student_input_ids",
+                    "student_target_positions",
+                    "target_ids",
+                    "topk_ids",
+                    "topk_log_probs",
+                    "tail_log_prob",
+                )
+            }
+        sample["example"] = Example(**{k: record[k] for k in ("id", "text", "label", "split")})
+        samples.append(sample)
+    return samples, manifest
 
 
 def verify_run(directory: Path) -> None:

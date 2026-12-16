@@ -5,6 +5,7 @@ from gemma_clinc.config import load_config
 from gemma_clinc.data import Example
 from gemma_clinc.training import (
     _encode_training_example,
+    _train_loop,
     optimizer_step_count,
     run_adapter_evaluation,
     select_lora_target_names,
@@ -93,3 +94,54 @@ def test_stratified_limit_round_robins_labels_deterministically():
     selected = stratified_limit(examples, 4)
 
     assert [example.id for example in selected] == ["a-0", "b-0", "a-1", "b-1"]
+
+
+def test_unified_train_loop_runs_steps_and_saves_summary(tmp_path):
+    from dataclasses import replace
+
+    class DummyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.tensor([1.0]))
+            self.config = type("Cfg", (), {"use_cache": False})()
+            self.saved_dirs = []
+
+        def save_pretrained(self, path):
+            path.mkdir(parents=True, exist_ok=True)
+            self.saved_dirs.append(path)
+
+    class DummyClassifier:
+        def __init__(self):
+            self.model = DummyModel()
+
+        def predict(self, messages):
+            return "a"
+
+    base = load_config("configs/phase2_qlora_sft.yaml")
+    config = replace(
+        base,
+        training=replace(
+            base.training, epochs=1, gradient_accumulation_steps=2, log_every=1, eval_every_epochs=1
+        ),
+        output=replace(base.output, root_dir=tmp_path),
+    )
+    classifier = DummyClassifier()
+    val_examples = [Example(id="v-0", text="hi", label="a", split="val")]
+
+    def step_fn(model, value):
+        loss = (model.weight - value).pow(2).mean()
+        return loss, {"loss": float(loss.detach())}
+
+    run_dir = _train_loop(
+        config,
+        classifier,
+        [2.0, 3.0, 4.0],
+        val_examples,
+        ["a"],
+        step_fn,
+    )
+
+    assert (run_dir / "training_summary.json").exists()
+    assert (run_dir / "training_history.jsonl").exists()
+    assert len(classifier.model.saved_dirs) == 1
+    assert classifier.model.weight.item() != 1.0

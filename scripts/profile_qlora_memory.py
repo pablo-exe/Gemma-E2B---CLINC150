@@ -10,13 +10,11 @@ import subprocess
 import psutil
 import torch
 import torch.nn.functional as functional
-from bitsandbytes.nn import Linear4bit
-from peft import LoraConfig, get_peft_model
 
 from gemma_clinc.config import TrainingConfig, load_config
 from gemma_clinc.data import download_dataset, labels_from_examples, load_examples
 from gemma_clinc.model import GemmaClassifier
-from gemma_clinc.training import _text_config, select_lora_target_names
+from gemma_clinc.training import prepare_qlora_model
 
 
 def _gpu_used_mib() -> int:
@@ -55,24 +53,7 @@ def main() -> None:
     load_gpu_mib = _gpu_used_mib()
     system_available_after_load = psutil.virtual_memory().available
 
-    targets = select_lora_target_names(model.named_modules(), Linear4bit, training.target_modules)
-    for parameter in model.parameters():
-        parameter.requires_grad = False
-    _text_config(model).use_cache = False
-    if training.gradient_checkpointing:
-        model.gradient_checkpointing_enable()
-        model.enable_input_require_grads()
-    model = get_peft_model(
-        model,
-        LoraConfig(
-            r=training.lora_rank,
-            lora_alpha=training.lora_alpha,
-            lora_dropout=training.lora_dropout,
-            target_modules=targets,
-            bias="none",
-            task_type="CAUSAL_LM",
-        ),
-    )
+    model = prepare_qlora_model(classifier, training)
 
     dataset_path = download_dataset(config.dataset.source_url, config.dataset.cache_path)
     train_examples = load_examples(dataset_path, "train", include_oos=config.dataset.include_oos)

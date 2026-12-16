@@ -6,7 +6,7 @@ import argparse
 
 from gemma_clinc.config import load_config
 from gemma_clinc.experiment import run_zero_shot
-from gemma_clinc.training import run_adapter_evaluation, run_sft
+from gemma_clinc.training import run_adapter_evaluation, run_kd, run_sft
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +27,12 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--train-limit", type=int, default=None)
     train.add_argument("--eval-limit", type=int, default=None)
     train.add_argument("--max-steps", type=int, default=None)
+
+    train_kd = subparsers.add_parser("train-kd", help="Run Phase 3 offline KD QLoRA")
+    train_kd.add_argument("--config", required=True, help="Path to experiment YAML")
+    train_kd.add_argument("--train-limit", type=int, default=None)
+    train_kd.add_argument("--eval-limit", type=int, default=None)
+    train_kd.add_argument("--max-steps", type=int, default=None)
 
     evaluate = subparsers.add_parser("evaluate-adapter", help="Evaluate a saved Phase 2 adapter")
     evaluate.add_argument("--config", required=True, help="Path to experiment YAML")
@@ -52,6 +58,14 @@ def main() -> None:
         print(f"Artifacts written to {run_dir}")
     elif args.command == "train-sft":
         run_dir = run_sft(
+            load_config(args.config),
+            train_limit=args.train_limit,
+            eval_limit=args.eval_limit,
+            max_steps=args.max_steps,
+        )
+        print(f"Artifacts written to {run_dir}")
+    elif args.command == "train-kd":
+        run_dir = run_kd(
             load_config(args.config),
             train_limit=args.train_limit,
             eval_limit=args.eval_limit,

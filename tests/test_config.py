@@ -27,3 +27,13 @@ def test_phase2_training_config_loads():
     assert config.training.gradient_accumulation_steps == 16
     assert config.training.target_modules == ("q_proj", "v_proj")
     assert config.training.gradient_checkpointing is False
+    assert config.distillation is None
+
+
+def test_distillation_config_loads():
+    config = load_config("configs/distillation_qlora_gpu.yaml")
+
+    assert config.training is not None
+    assert config.distillation is not None
+    assert config.distillation.alpha == 0.5
+    assert config.distillation.temperature == 2.0
