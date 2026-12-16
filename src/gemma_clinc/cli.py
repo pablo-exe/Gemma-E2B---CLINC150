@@ -15,6 +15,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     baseline = subparsers.add_parser("baseline", help="Run the Phase 1 zero-shot baseline")
     baseline.add_argument("--config", required=True, help="Path to experiment YAML")
+    baseline.add_argument("--split", choices=("val", "test"), default=None)
     baseline.add_argument("--limit", type=int, default=None, help="Evaluate only the first N rows")
     baseline.add_argument(
         "--fallback-invalid-to-oos",
@@ -52,6 +53,7 @@ def main() -> None:
     if args.command == "baseline":
         run_dir = run_zero_shot(
             load_config(args.config),
+            split=args.split,
             limit=args.limit,
             fallback_invalid_to_oos=args.fallback_invalid_to_oos,
         )

@@ -114,9 +114,10 @@ def evaluate_classifier(
     classifier: GemmaClassifier,
     examples: list[Example],
     labels: list[str],
-    system_prompt: str,
+    message_builder: Callable[[Example], list[dict[str, str]]],
     predictions_path: Path,
     *,
+    desc: str = "Validation",
     fallback_invalid_to_oos: bool = False,
 ) -> dict[str, Any]:
     """Generate predictions with KV-cache enabled and compute classification metrics."""
@@ -129,8 +130,8 @@ def evaluate_classifier(
     y_true: list[str] = []
     y_pred: list[str | None] = []
     try:
-        for example in tqdm(examples, desc="Validation", unit="example"):
-            messages = build_sft_messages(example.text, system_prompt)
+        for example in tqdm(examples, desc=desc, unit="example"):
+            messages = message_builder(example)
             raw_output = classifier.predict(messages)
             prediction = parse_prediction(raw_output, labels)
             append_jsonl(
@@ -187,8 +188,9 @@ def run_adapter_evaluation(
         classifier,
         examples,
         labels,
-        config.prompt.system,
+        lambda example: build_sft_messages(example.text, config.prompt.system),
         predictions_path,
+        desc=f"Evaluate ({split})",
         fallback_invalid_to_oos=fallback_invalid_to_oos,
     )
     write_json(run_dir / "metrics.json", metrics)
@@ -386,7 +388,7 @@ def _train_loop(
                 classifier,
                 validation_examples,
                 labels,
-                config.prompt.system,
+                lambda example: build_sft_messages(example.text, config.prompt.system),
                 predictions_path,
             )
             write_json(run_dir / f"validation_metrics_epoch_{epoch:03d}.json", validation_metrics)
