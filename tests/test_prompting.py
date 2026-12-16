@@ -1,9 +1,9 @@
 import pytest
 
-from gemma_clinc.data import Example
 from gemma_clinc.prompting import (
     build_messages,
     build_sft_messages,
+    encode_gold,
     parse_prediction,
     response_token_span,
 )
@@ -32,14 +32,28 @@ def test_parse_prediction_rejects_unknown_or_ambiguous_output():
     assert parse_prediction("card_arrival or cash_withdrawal", LABELS) is None
 
 
-def test_build_sft_messages_only_adds_answer_for_training():
-    example = Example(id="train-1", text="where is my card", label="card_arrival", split="train")
+def test_build_sft_messages_contains_system_and_raw_query():
+    messages = build_sft_messages("where is my card", "Classify")
 
-    prompt = build_sft_messages(example, "Classify", include_answer=False)
-    training = build_sft_messages(example, "Classify", include_answer=True)
+    assert messages == [
+        {"role": "system", "content": "Classify"},
+        {"role": "user", "content": "where is my card"},
+    ]
 
-    assert [message["role"] for message in prompt] == ["system", "user"]
-    assert training[-1] == {"role": "assistant", "content": "card_arrival"}
+
+def test_encode_gold_preserves_actual_generation_prefix():
+    class Tokenizer:
+        def apply_chat_template(self, messages, *, add_generation_prompt, **kwargs):
+            if add_generation_prompt:
+                return "user<prompt><empty_thought>"
+            return "user<prompt>" + messages[-1]["content"] + "<end>"
+
+        def __call__(self, text, **kwargs):
+            return {"input_ids": list(text.encode())}
+
+    ids, start = encode_gold(Tokenizer(), [{"role": "user", "content": "user"}], "gold")
+    assert bytes(ids[:start]).decode() == "user<prompt><empty_thought>"
+    assert bytes(ids[start:]).decode() == "gold<end>"
 
 
 def test_response_token_span_accepts_exact_prompt_prefix():

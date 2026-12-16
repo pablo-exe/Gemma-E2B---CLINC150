@@ -6,7 +6,6 @@ import pytest
 from gemma_clinc.distillation import (
     assert_tokenizers_match,
     digest,
-    encode_gold,
     save_example,
     sparse_distribution,
     validate_config,
@@ -14,21 +13,6 @@ from gemma_clinc.distillation import (
     verify_run,
     write_json,
 )
-
-
-def test_gold_encoding_preserves_actual_generation_prefix():
-    class Tokenizer:
-        def apply_chat_template(self, messages, *, add_generation_prompt, **kwargs):
-            if add_generation_prompt:
-                return "user<prompt><empty_thought>"
-            return "user<prompt>" + messages[-1]["content"] + "<end>"
-
-        def __call__(self, text, **kwargs):
-            return {"input_ids": list(text.encode())}
-
-    ids, start = encode_gold(Tokenizer(), [{"role": "user", "content": "user"}], "gold")
-    assert bytes(ids[:start]).decode() == "user<prompt><empty_thought>"
-    assert bytes(ids[start:]).decode() == "gold<end>"
 
 
 def test_sparse_distribution_preserves_tail_and_temperature():

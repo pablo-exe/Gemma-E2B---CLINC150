@@ -21,7 +21,7 @@ from gemma_clinc.config import ExperimentConfig, TrainingConfig
 from gemma_clinc.data import Example, download_dataset, labels_from_examples, load_examples
 from gemma_clinc.metrics import compute_metrics
 from gemma_clinc.model import GemmaClassifier
-from gemma_clinc.prompting import build_sft_messages, parse_prediction, response_token_span
+from gemma_clinc.prompting import build_sft_messages, encode_gold, parse_prediction
 
 
 def optimizer_step_count(n_examples: int, epochs: int, accumulation_steps: int) -> int:
@@ -150,30 +150,16 @@ def _encode_training_example(
 ) -> tuple[dict[str, Any], Any, Any]:
     import torch
 
-    prompt_messages = build_sft_messages(example, system_prompt, include_answer=False)
-    full_messages = build_sft_messages(example, system_prompt, include_answer=True)
-    prompt = processor.apply_chat_template(
-        prompt_messages,
-        tokenize=True,
-        return_dict=True,
-        return_tensors="pt",
-        add_generation_prompt=True,
-        enable_thinking=False,
-    )
-    batch = processor.apply_chat_template(
-        full_messages,
-        tokenize=True,
-        return_dict=True,
-        return_tensors="pt",
-        add_generation_prompt=False,
-        enable_thinking=False,
-    )
-    prompt_ids = prompt["input_ids"][0].tolist()
-    full_ids = batch["input_ids"][0].tolist()
-    target_start, target_end = response_token_span(prompt_ids, full_ids)
-    batch = batch.to(device)
-    targets = batch["input_ids"][:, target_start:target_end]
-    logit_indices = torch.arange(target_start - 1, target_end - 1, device=device)
+    tokenizer = getattr(processor, "tokenizer", processor)
+    messages = build_sft_messages(example.text, system_prompt)
+    full_ids, target_start = encode_gold(tokenizer, messages, example.label)
+    input_ids = torch.tensor([full_ids], dtype=torch.long, device=device)
+    batch = {
+        "input_ids": input_ids,
+        "attention_mask": torch.ones_like(input_ids),
+    }
+    targets = input_ids[:, target_start:]
+    logit_indices = torch.arange(target_start - 1, len(full_ids) - 1, device=device)
     return batch, targets, logit_indices
 
 
@@ -196,7 +182,7 @@ def _evaluate(
     y_pred: list[str | None] = []
     try:
         for example in tqdm(examples, desc="Validation", unit="example"):
-            messages = build_sft_messages(example, system_prompt, include_answer=False)
+            messages = build_sft_messages(example.text, system_prompt)
             raw_output = classifier.predict(messages)
             prediction = parse_prediction(raw_output, labels)
             _append_jsonl(

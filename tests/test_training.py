@@ -20,16 +20,19 @@ class OtherModule:
     pass
 
 
-class FakeBatch(dict):
-    def to(self, device):
-        return self
+class FakeTokenizer:
+    def apply_chat_template(self, messages, *, add_generation_prompt, **kwargs):
+        if add_generation_prompt:
+            return "abc"
+        return "ab" + messages[-1]["content"] + "!"
+
+    def __call__(self, text, **kwargs):
+        return {"input_ids": list(text.encode())}
 
 
 class FakeProcessor:
-    def apply_chat_template(self, messages, *, add_generation_prompt, **kwargs):
-        if add_generation_prompt:
-            return FakeBatch(input_ids=torch.tensor([[1, 2, 3]]))
-        return FakeBatch(input_ids=torch.tensor([[1, 2, 3, 7, 8]]))
+    def __init__(self):
+        self.tokenizer = FakeTokenizer()
 
 
 def test_optimizer_step_count_rounds_each_epoch_up():
@@ -61,15 +64,16 @@ def test_select_lora_targets_requires_at_least_one_match():
 
 
 def test_encode_training_example_aligns_logits_with_only_assistant_tokens():
-    example = Example(id="train-1", text="hello", label="greeting", split="train")
+    example = Example(id="train-1", text="hello", label="hi", split="train")
 
     batch, targets, logit_indices = _encode_training_example(
         FakeProcessor(), example, "Classify", torch.device("cpu")
     )
 
-    assert batch["input_ids"].tolist() == [[1, 2, 3, 7, 8]]
-    assert targets.tolist() == [[7, 8]]
-    assert logit_indices.tolist() == [2, 3]
+    assert batch["input_ids"].tolist() == [list(b"abchi!")]
+    assert batch["attention_mask"].tolist() == [[1, 1, 1, 1, 1, 1]]
+    assert targets.tolist() == [list(b"hi!")]
+    assert logit_indices.tolist() == [2, 3, 4]
 
 
 def test_adapter_evaluation_rejects_training_split_before_loading_model():

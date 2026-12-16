@@ -22,7 +22,7 @@ import yaml
 from tqdm import tqdm
 
 from gemma_clinc.data import download_dataset, labels_from_examples, load_examples
-from gemma_clinc.prompting import build_messages, build_sft_messages, response_token_span
+from gemma_clinc.prompting import build_messages, build_sft_messages, encode_gold
 
 
 def digest(path: Path) -> str:
@@ -60,26 +60,6 @@ def assert_tokenizers_match(teacher: Any, student: Any) -> str:
     if teacher.all_special_tokens != student.all_special_tokens:
         raise ValueError("Teacher/student special tokens differ")
     return json_hash(teacher.get_vocab())
-
-
-def encode_gold(tokenizer: Any, messages: list[dict], gold: str) -> tuple[list[int], int]:
-    kwargs = {"tokenize": False, "enable_thinking": False}
-    prompt_text = tokenizer.apply_chat_template(messages, add_generation_prompt=True, **kwargs)
-    rendered = tokenizer.apply_chat_template(
-        [*messages, {"role": "assistant", "content": gold}],
-        add_generation_prompt=False,
-        **kwargs,
-    )
-    # Gemma's generation prefix may include an empty thought channel, while its
-    # rendered gold conversation omits that channel. Preserve the actual inference
-    # prefix and append the gold answer plus the template's turn terminator.
-    before, answer, terminator = rendered.rpartition(gold)
-    if not answer or not before or not terminator:
-        raise ValueError("Could not locate gold response and turn terminator in chat template")
-    prompt = tokenizer(prompt_text, add_special_tokens=False)["input_ids"]
-    full = tokenizer(prompt_text + answer + terminator, add_special_tokens=False)["input_ids"]
-    start, _ = response_token_span(prompt, full)
-    return full, start
 
 
 def sparse_distribution(logits: Any, top_k: int, temperature: float) -> dict[str, np.ndarray]:
@@ -201,9 +181,7 @@ def run(
     prepared = []
     for example in examples:
         teacher_messages = build_messages(example.text, labels, config["teacher_system"])
-        student_messages = build_sft_messages(
-            example, config["student_system"], include_answer=False
-        )
+        student_messages = build_sft_messages(example.text, config["student_system"])
         teacher_ids, teacher_start = encode_gold(
             tokenizers["teacher"], teacher_messages, example.label
         )
