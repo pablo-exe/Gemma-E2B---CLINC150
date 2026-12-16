@@ -102,7 +102,6 @@ def extract(limit: int | None = None) -> dict:
 
     from gemma_clinc.distillation import run
     from gemma_clinc.io import write_json
-    from gemma_clinc.pod_check import check_environment
 
     os.chdir("/opt")
     data_volume.reload()
@@ -110,17 +109,22 @@ def extract(limit: int | None = None) -> dict:
     os.chdir(WORKSPACE)
     gc.collect()
     torch.cuda.empty_cache()
-    report = check_environment(minimum_vram_gib=72, quantization="none")
-    write_json(WORKSPACE / "pod_preflight.json", report)
-    gc.collect()
-    torch.cuda.empty_cache()
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        raise RuntimeError("CUDA with BF16 support is required")
+    free_gib, total_gib = (value / 2**30 for value in torch.cuda.mem_get_info())
+    if free_gib < 72:
+        raise RuntimeError(f"Need 72 GiB free VRAM; found {free_gib:.1f}")
+    write_json(
+        WORKSPACE / "pod_preflight.json",
+        {
+            "gpu": torch.cuda.get_device_name(0),
+            "gpu_total_gib": total_gib,
+            "gpu_free_gib": free_gib,
+            "torch_cuda": torch.version.cuda,
+        },
+    )
     try:
-        run(
-            REMOTE_ROOT / "configs/teacher_logits_modal.yaml",
-            limit=limit,
-            prepare_only=False,
-            verify_after_run=False,
-        )
+        run(REMOTE_ROOT / "configs/teacher_logits_modal.yaml", limit=limit, prepare_only=False)
     finally:
         data_volume.commit()
         gc.collect()
@@ -204,7 +208,9 @@ def download_archive(info: dict, name: str) -> Path:
     subprocess.run(
         [
             str(local_python),
-            str(ROOT / "scripts/generate_teacher_logits.py"),
+            "-m",
+            "gemma_clinc.cli",
+            "extract-teacher",
             "--verify",
             str(destination / name),
         ],

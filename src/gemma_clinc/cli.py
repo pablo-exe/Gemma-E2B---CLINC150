@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from gemma_clinc.config import load_config
+from gemma_clinc.distillation import run as run_teacher_extraction
+from gemma_clinc.distillation import verify_run
 from gemma_clinc.experiment import run_zero_shot
 from gemma_clinc.training import run_adapter_evaluation, run_kd, run_sft
 
@@ -45,6 +48,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Map unparsed/OOV generations to out_of_scope when computing metrics",
     )
+
+    extract = subparsers.add_parser(
+        "extract-teacher", help="Extract or verify offline sparse teacher logits"
+    )
+    extract.add_argument("--config", type=Path, default=Path("configs/teacher_logits_modal.yaml"))
+    extract.add_argument("--limit", type=int, default=None)
+    extract.add_argument(
+        "--prepare-only", action="store_true", help="Download data/tokenizers, no weights"
+    )
+    extract.add_argument("--verify", type=Path, default=None, help="Verify an extracted directory")
     return parser
 
 
@@ -83,6 +96,11 @@ def main() -> None:
             fallback_invalid_to_oos=args.fallback_invalid_to_oos,
         )
         print(f"Artifacts written to {run_dir}")
+    elif args.command == "extract-teacher":
+        if args.verify is not None:
+            verify_run(args.verify)
+        else:
+            run_teacher_extraction(args.config, args.limit, args.prepare_only)
 
 
 if __name__ == "__main__":

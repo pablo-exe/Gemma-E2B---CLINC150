@@ -6,7 +6,6 @@ Sparse probabilities are normalized over the full vocabulary at a fixed T.
 
 from __future__ import annotations
 
-import argparse
 import importlib.metadata
 import json
 import math
@@ -197,9 +196,7 @@ def verify_run(directory: Path) -> None:
     print(f"Verified {len(records)} examples in {directory}")
 
 
-def run(
-    config_path: Path, limit: int | None, prepare_only: bool, *, verify_after_run: bool = True
-) -> None:
+def run(config_path: Path, limit: int | None, prepare_only: bool) -> None:
     from huggingface_hub import HfApi
     from transformers import AutoTokenizer
 
@@ -273,8 +270,6 @@ def run(
     }
     if old and any(old.get(key) != value for key, value in identity.items()):
         raise ValueError("Dataset, tokenizer or run identity changed; cannot resume")
-    for key, tokenizer in tokenizers.items():
-        tokenizer.save_pretrained(directory / f"{key}_tokenizer")
     if not old:
         write_json(manifest_path, identity)
     print(f"Prepared {len(examples)} examples; max teacher length {identity['max_teacher_tokens']}")
@@ -343,7 +338,6 @@ def run(
             },
         }
         runtime["git_commit"] = git_commit()
-        runtime["extractor_sha256"] = sha256(Path(__file__))
         identity["runtime"] = runtime
         if old and old.get("runtime") is not None and old["runtime"] != runtime:
             raise ValueError("Runtime changed; resume with original environment or a new directory")
@@ -388,20 +382,3 @@ def run(
             "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30 if model else None,
         },
     )
-    if verify_after_run:
-        verify_run(directory)
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("configs/teacher_logits_modal.yaml"))
-    parser.add_argument("--limit", type=int)
-    parser.add_argument(
-        "--prepare-only", action="store_true", help="Download data/tokenizers, no weights"
-    )
-    parser.add_argument("--verify", type=Path, help="Verify downloaded run; no GPU/network needed")
-    args = parser.parse_args()
-    if args.verify:
-        verify_run(args.verify)
-    else:
-        run(args.config, args.limit, args.prepare_only)

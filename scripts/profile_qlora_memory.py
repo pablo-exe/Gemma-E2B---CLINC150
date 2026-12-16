@@ -14,7 +14,8 @@ import torch.nn.functional as functional
 from gemma_clinc.config import TrainingConfig, load_config
 from gemma_clinc.data import download_dataset, labels_from_examples, load_examples
 from gemma_clinc.model import GemmaClassifier
-from gemma_clinc.training import prepare_qlora_model
+from gemma_clinc.prompting import build_sft_messages, encode_gold
+from gemma_clinc.training import _encode_training_example, prepare_qlora_model
 
 
 def _gpu_used_mib() -> int:
@@ -47,7 +48,7 @@ def main() -> None:
     classifier.load()
     model = classifier.model
     ple = model.model.language_model.embed_tokens_per_layer
-    if ple.weight.device.type != "cpu":
+    if config.model.offload_per_layer_embeddings and ple.weight.device.type != "cpu":
         raise RuntimeError("PLE offload is not active: embedding weight is not on CPU")
     load_rss = process.memory_info().rss
     load_gpu_mib = _gpu_used_mib()
@@ -59,56 +60,16 @@ def main() -> None:
     train_examples = load_examples(dataset_path, "train", include_oos=config.dataset.include_oos)
     known_labels = labels_from_examples(train_examples)
     system_prompt = config.prompt.system
-    tokenized_examples = [
-        (
-            len(
-                classifier.processor.apply_chat_template(
-                    [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": item.text},
-                        {"role": "assistant", "content": item.label},
-                    ],
-                    tokenize=True,
-                    add_generation_prompt=False,
-                    enable_thinking=False,
-                )
-            ),
-            item,
-        )
-        for item in train_examples
-    ]
-    _, example = max(tokenized_examples, key=lambda pair: pair[0])
+    tokenizer = getattr(classifier.processor, "tokenizer", classifier.processor)
+    def token_length(item: object) -> int:
+        messages = build_sft_messages(item.text, system_prompt)
+        return len(encode_gold(tokenizer, messages, item.label)[0])
+
+    example = max(train_examples, key=token_length)
     if example.label not in known_labels:
         raise RuntimeError("training example has an unknown label")
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": example.text},
-    ]
-    prompt_batch = classifier.processor.apply_chat_template(
-        messages,
-        tokenize=True,
-        return_dict=True,
-        return_tensors="pt",
-        add_generation_prompt=True,
-        enable_thinking=False,
-    ).to("cuda")
-    messages.append({"role": "assistant", "content": example.label})
-    batch = classifier.processor.apply_chat_template(
-        messages,
-        tokenize=True,
-        return_dict=True,
-        return_tensors="pt",
-        add_generation_prompt=False,
-        enable_thinking=False,
-    ).to("cuda")
-    prompt_tokens = prompt_batch.input_ids.shape[-1]
-    if not torch.equal(batch.input_ids[:, :prompt_tokens], prompt_batch.input_ids):
-        raise RuntimeError("assistant response does not follow the tokenized prompt prefix")
-    targets = batch.input_ids[:, prompt_tokens:]
-    logit_indices = torch.arange(
-        prompt_tokens - 1,
-        batch.input_ids.shape[-1] - 1,
-        device=batch.input_ids.device,
+    batch, targets, logit_indices = _encode_training_example(
+        classifier.processor, example, system_prompt, model.device
     )
     optimizer = torch.optim.AdamW(
         [parameter for parameter in model.parameters() if parameter.requires_grad],
@@ -136,7 +97,7 @@ def main() -> None:
 
     print(
         {
-            "sequence_tokens": batch.input_ids.shape[-1],
+            "sequence_tokens": batch["input_ids"].shape[-1],
             "supervised_tokens": targets.shape[-1],
             "example_id": example.id,
             "ple_device": ple.weight.device.type,
