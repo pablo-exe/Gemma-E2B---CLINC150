@@ -33,9 +33,7 @@ def response_token_span(prompt_ids: list[int], full_ids: list[int]) -> tuple[int
     return len(prompt_ids), len(full_ids)
 
 
-def encode_gold(
-    tokenizer: Any, messages: list[dict[str, str]], gold: str
-) -> tuple[list[int], int]:
+def encode_gold(tokenizer: Any, messages: list[dict[str, str]], gold: str) -> tuple[list[int], int]:
     """Tokenize a prompt plus gold assistant answer while preserving the generation prefix."""
     kwargs = {"tokenize": False, "enable_thinking": False}
     prompt_text = tokenizer.apply_chat_template(messages, add_generation_prompt=True, **kwargs)
