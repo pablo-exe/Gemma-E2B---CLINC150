@@ -4,6 +4,7 @@ import torch
 from gemma_clinc.config import load_config
 from gemma_clinc.data import Example
 from gemma_clinc.training import (
+    _build_lr_scheduler,
     _encode_training_example,
     _train_loop,
     evaluate_classifier,
@@ -187,3 +188,33 @@ def test_evaluate_classifier_rejects_non_positive_batch_size(tmp_path):
             tmp_path / "predictions.jsonl",
             batch_size=0,
         )
+
+
+@pytest.mark.parametrize("kind", ["linear", "cosine"])
+def test_build_lr_scheduler_warms_up_and_decays_to_zero(kind):
+    param = torch.nn.Parameter(torch.tensor([1.0]))
+    optimizer = torch.optim.AdamW([param], lr=1e-3)
+    scheduler = _build_lr_scheduler(optimizer, kind, warmup_steps=2, total_steps=10)
+
+    lrs = []
+    for _ in range(11):
+        lrs.append(optimizer.param_groups[0]["lr"])
+        optimizer.step()
+        scheduler.step()
+
+    assert lrs[0] < lrs[1] < lrs[2]
+    assert lrs[2] == pytest.approx(1e-3)
+    assert lrs[6] < lrs[2]
+    assert lrs[10] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_build_lr_scheduler_handles_zero_warmup():
+    param = torch.nn.Parameter(torch.tensor([1.0]))
+    optimizer = torch.optim.AdamW([param], lr=1e-3)
+    scheduler = _build_lr_scheduler(optimizer, "cosine", warmup_steps=0, total_steps=4)
+
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(1e-3)
+    for _ in range(4):
+        optimizer.step()
+        scheduler.step()
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(0.0, abs=1e-9)

@@ -233,16 +233,37 @@ def _cuda_peak_mib() -> dict[str, float]:
     }
 
 
-def _linear_schedule_with_warmup(optimizer: Any, warmup_steps: int, total_steps: int) -> Any:
-    """Linear warmup followed by linear decay to zero (native PyTorch LambdaLR)."""
+def _seed_everything(seed: int) -> None:
     import torch
 
-    def lr_lambda(step: int) -> float:
-        if warmup_steps > 0 and step < warmup_steps:
-            return float(step) / float(max(1, warmup_steps))
-        return max(0.0, float(total_steps - step) / float(max(1, total_steps - warmup_steps)))
+    random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
-    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+
+def _build_lr_scheduler(optimizer: Any, kind: str, warmup_steps: int, total_steps: int) -> Any:
+    """Build a native PyTorch LR scheduler with linear warmup and linear or cosine decay."""
+    from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
+
+    warmup_steps = min(max(0, warmup_steps), total_steps)
+    decay_steps = total_steps - warmup_steps
+
+    if decay_steps == 0:
+        return LinearLR(optimizer, start_factor=1e-8, end_factor=1.0, total_iters=total_steps)
+
+    if kind == "linear":
+        decay: Any = LinearLR(optimizer, start_factor=1.0, end_factor=0.0, total_iters=decay_steps)
+    elif kind == "cosine":
+        decay = CosineAnnealingLR(optimizer, T_max=decay_steps, eta_min=0.0)
+    else:
+        raise ValueError(f"unsupported lr_scheduler: {kind!r}")
+
+    if warmup_steps == 0:
+        return decay
+
+    warmup = LinearLR(optimizer, start_factor=1e-8, end_factor=1.0, total_iters=warmup_steps)
+    return SequentialLR(optimizer, schedulers=[warmup, decay], milestones=[warmup_steps])
 
 
 def _train_loop(
@@ -267,10 +288,7 @@ def _train_loop(
     if max_steps is not None and max_steps < 1:
         raise ValueError("max_steps must be a positive integer")
 
-    random.seed(config.seed)
-    torch.manual_seed(config.seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(config.seed)
+    _seed_everything(config.seed)
 
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = config.output.root_dir / f"{config.name}_{run_id}"
@@ -308,7 +326,7 @@ def _train_loop(
     )
     total_steps = min(planned_steps, max_steps) if max_steps is not None else planned_steps
     warmup_steps = round(total_steps * training.warmup_ratio)
-    scheduler = _linear_schedule_with_warmup(optimizer, warmup_steps, total_steps)
+    scheduler = _build_lr_scheduler(optimizer, training.lr_scheduler, warmup_steps, total_steps)
 
     optimizer.zero_grad(set_to_none=True)
     if torch.cuda.is_available():
@@ -447,6 +465,7 @@ def run_sft(
     )
     labels = labels_from_examples(all_train)
 
+    _seed_everything(config.seed)
     classifier = GemmaClassifier(config.model, config.generation)
     classifier.load()
     classifier.model = prepare_qlora_model(classifier, config.training)
@@ -520,6 +539,7 @@ def run_kd(
     )
     labels = labels_from_examples(all_train)
 
+    _seed_everything(config.seed)
     classifier = GemmaClassifier(config.model, config.generation)
     classifier.load()
     if json_hash(classifier.processor.tokenizer.get_vocab()) != manifest["vocab_sha256"]:

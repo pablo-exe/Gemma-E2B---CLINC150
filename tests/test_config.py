@@ -1,4 +1,6 @@
-from gemma_clinc.config import load_config
+import pytest
+
+from gemma_clinc.config import TrainingConfig, load_config
 
 
 def test_phase1_config_loads():
@@ -37,3 +39,22 @@ def test_distillation_config_loads():
     assert config.distillation is not None
     assert config.distillation.alpha == 0.5
     assert config.distillation.temperature == 2.0
+
+
+def test_phase2_v2_config_loads():
+    config = load_config("configs/phase2_qlora_sft_v2.yaml")
+
+    assert config.name == "phase2_qlora_sft_v2"
+    assert config.model.dtype == "bfloat16"
+    assert config.model.offload_per_layer_embeddings is False
+    assert config.generation.batch_size == 32
+    assert config.training is not None
+    assert config.training.lr_scheduler == "cosine"
+    assert config.training.lora_rank == 16
+    assert config.training.lora_alpha == 32
+    assert len(config.training.target_modules) == 7
+
+
+def test_training_config_rejects_unknown_lr_scheduler():
+    with pytest.raises(ValueError, match="lr_scheduler must be 'linear' or 'cosine'"):
+        TrainingConfig(lr_scheduler="constant")
