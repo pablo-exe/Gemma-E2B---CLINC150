@@ -37,6 +37,11 @@ class PromptConfig:
 class GenerationConfig:
     max_new_tokens: int = 16
     do_sample: bool = False
+    batch_size: int = 1
+
+    def __post_init__(self) -> None:
+        if self.batch_size < 1:
+            raise ValueError("generation.batch_size must be at least 1")
 
 
 @dataclass(frozen=True)

@@ -64,6 +64,7 @@ def run_zero_shot(
         labels,
         lambda example: build_messages(example.text, labels, config.prompt.system),
         run_dir / "predictions.jsonl",
+        batch_size=config.generation.batch_size,
         desc="Zero-shot evaluation",
         fallback_invalid_to_oos=fallback_invalid_to_oos,
     )

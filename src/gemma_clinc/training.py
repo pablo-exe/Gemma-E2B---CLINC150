@@ -117,10 +117,14 @@ def evaluate_classifier(
     message_builder: Callable[[Example], list[dict[str, str]]],
     predictions_path: Path,
     *,
+    batch_size: int = 1,
     desc: str = "Validation",
     fallback_invalid_to_oos: bool = False,
 ) -> dict[str, Any]:
     """Generate predictions with KV-cache enabled and compute classification metrics."""
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1")
+
     model = classifier.model
     was_training = model.training
     model.eval()
@@ -129,25 +133,30 @@ def evaluate_classifier(
     text_config.use_cache = True
     y_true: list[str] = []
     y_pred: list[str | None] = []
+    progress = tqdm(total=len(examples), desc=desc, unit="example")
     try:
-        for example in tqdm(examples, desc=desc, unit="example"):
-            messages = message_builder(example)
-            raw_output = classifier.predict(messages)
-            prediction = parse_prediction(raw_output, labels)
-            append_jsonl(
-                predictions_path,
-                {
-                    "id": example.id,
-                    "text": example.text,
-                    "expected": example.label,
-                    "predicted": prediction,
-                    "raw_output": raw_output,
-                    "correct": prediction == example.label,
-                },
-            )
-            y_true.append(example.label)
-            y_pred.append(prediction)
+        for start in range(0, len(examples), batch_size):
+            batch = examples[start : start + batch_size]
+            batch_messages = [message_builder(example) for example in batch]
+            raw_outputs = classifier.predict(batch_messages)
+            for example, raw_output in zip(batch, raw_outputs, strict=True):
+                prediction = parse_prediction(raw_output, labels)
+                append_jsonl(
+                    predictions_path,
+                    {
+                        "id": example.id,
+                        "text": example.text,
+                        "expected": example.label,
+                        "predicted": prediction,
+                        "raw_output": raw_output,
+                        "correct": prediction == example.label,
+                    },
+                )
+                y_true.append(example.label)
+                y_pred.append(prediction)
+            progress.update(len(batch))
     finally:
+        progress.close()
         text_config.use_cache = previous_cache
         model.train(was_training)
     return compute_metrics(y_true, y_pred, fallback_invalid_to_oos=fallback_invalid_to_oos)
@@ -190,6 +199,7 @@ def run_adapter_evaluation(
         labels,
         lambda example: build_sft_messages(example.text, config.prompt.system),
         predictions_path,
+        batch_size=config.generation.batch_size,
         desc=f"Evaluate ({split})",
         fallback_invalid_to_oos=fallback_invalid_to_oos,
     )
@@ -390,6 +400,7 @@ def _train_loop(
                 labels,
                 lambda example: build_sft_messages(example.text, config.prompt.system),
                 predictions_path,
+                batch_size=config.generation.batch_size,
             )
             write_json(run_dir / f"validation_metrics_epoch_{epoch:03d}.json", validation_metrics)
             epoch_record["validation"] = validation_metrics

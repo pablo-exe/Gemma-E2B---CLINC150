@@ -6,6 +6,7 @@ from gemma_clinc.data import Example
 from gemma_clinc.training import (
     _encode_training_example,
     _train_loop,
+    evaluate_classifier,
     optimizer_step_count,
     run_adapter_evaluation,
     select_lora_target_names,
@@ -103,8 +104,8 @@ def test_unified_train_loop_runs_steps_and_saves_summary(tmp_path):
         def __init__(self):
             self.model = DummyModel()
 
-        def predict(self, messages):
-            return "a"
+        def predict(self, batch_messages):
+            return ["a"] * len(batch_messages)
 
     base = load_config("configs/phase2_qlora_sft.yaml")
     config = replace(
@@ -134,3 +135,55 @@ def test_unified_train_loop_runs_steps_and_saves_summary(tmp_path):
     assert (run_dir / "training_history.jsonl").exists()
     assert len(classifier.model.saved_dirs) == 1
     assert classifier.model.weight.item() != 1.0
+
+
+def test_evaluate_classifier_batches_predictions_and_handles_remainder(tmp_path):
+    class DummyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = type("Cfg", (), {"use_cache": False})()
+
+    class DummyClassifier:
+        def __init__(self):
+            self.model = DummyModel()
+            self.seen_batch_sizes = []
+
+        def predict(self, batch_messages):
+            self.seen_batch_sizes.append(len(batch_messages))
+            return [messages[-1]["content"] for messages in batch_messages]
+
+    classifier = DummyClassifier()
+    examples = [
+        Example(id="v-0", text="a", label="a", split="val"),
+        Example(id="v-1", text="b", label="b", split="val"),
+        Example(id="v-2", text="a", label="a", split="val"),
+    ]
+    predictions_path = tmp_path / "predictions.jsonl"
+
+    metrics = evaluate_classifier(
+        classifier,
+        examples,
+        ["a", "b"],
+        lambda example: [{"role": "user", "content": example.text}],
+        predictions_path,
+        batch_size=2,
+    )
+
+    assert classifier.seen_batch_sizes == [2, 1]
+    assert metrics["accuracy"] == 1.0
+    assert len(predictions_path.read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_evaluate_classifier_rejects_non_positive_batch_size(tmp_path):
+    class DummyClassifier:
+        model = None
+
+    with pytest.raises(ValueError, match="batch_size must be at least 1"):
+        evaluate_classifier(
+            DummyClassifier(),
+            [],
+            ["a"],
+            lambda example: [],
+            tmp_path / "predictions.jsonl",
+            batch_size=0,
+        )
