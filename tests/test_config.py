@@ -49,6 +49,8 @@ def test_phase2_v2_config_loads():
     assert config.model.offload_per_layer_embeddings is False
     assert config.generation.batch_size == 32
     assert config.training is not None
+    assert config.training.batch_size == 16
+    assert config.training.gradient_accumulation_steps == 1
     assert config.training.lr_scheduler == "cosine"
     assert config.training.lora_rank == 16
     assert config.training.lora_alpha == 32
@@ -58,3 +60,8 @@ def test_phase2_v2_config_loads():
 def test_training_config_rejects_unknown_lr_scheduler():
     with pytest.raises(ValueError, match="lr_scheduler must be 'linear' or 'cosine'"):
         TrainingConfig(lr_scheduler="constant")
+
+
+def test_training_config_rejects_non_positive_batch_size():
+    with pytest.raises(ValueError, match="training.batch_size must be at least 1"):
+        TrainingConfig(batch_size=0)

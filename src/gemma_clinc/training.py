@@ -30,11 +30,13 @@ from gemma_clinc.model import GemmaClassifier
 from gemma_clinc.prompting import build_sft_messages, encode_gold, parse_prediction
 
 
-def optimizer_step_count(n_examples: int, epochs: int, accumulation_steps: int) -> int:
-    """Return the number of optimizer updates for micro-batch size one."""
-    if n_examples < 1 or epochs < 1 or accumulation_steps < 1:
-        raise ValueError("examples, epochs and accumulation steps must be positive")
-    return math.ceil(n_examples / accumulation_steps) * epochs
+def optimizer_step_count(
+    n_examples: int, epochs: int, accumulation_steps: int, batch_size: int = 1
+) -> int:
+    """Return the number of optimizer updates across all epochs."""
+    if n_examples < 1 or epochs < 1 or accumulation_steps < 1 or batch_size < 1:
+        raise ValueError("examples, epochs, accumulation steps and batch_size must be positive")
+    return math.ceil(n_examples / (batch_size * accumulation_steps)) * epochs
 
 
 def select_lora_target_names(
@@ -92,22 +94,43 @@ def prepare_qlora_model(classifier: GemmaClassifier, config: TrainingConfig) -> 
     return model
 
 
-def _encode_training_example(
-    processor: Any, example: Example, system_prompt: str, device: Any
-) -> tuple[dict[str, Any], Any, Any]:
+def _encode_training_batch(
+    processor: Any, examples: Sequence[Example], system_prompt: str, device: Any
+) -> tuple[dict[str, Any], Any, tuple[Any, Any]]:
     import torch
 
     tokenizer = getattr(processor, "tokenizer", processor)
-    messages = build_sft_messages(example.text, system_prompt)
-    full_ids, target_start = encode_gold(tokenizer, messages, example.label)
-    input_ids = torch.tensor([full_ids], dtype=torch.long, device=device)
-    batch = {
-        "input_ids": input_ids,
-        "attention_mask": torch.ones_like(input_ids),
-    }
-    targets = input_ids[:, target_start:]
-    logit_indices = torch.arange(target_start - 1, len(full_ids) - 1, device=device)
-    return batch, targets, logit_indices
+    pad_id = getattr(tokenizer, "pad_token_id", None)
+    if pad_id is None:
+        pad_id = getattr(tokenizer, "eos_token_id", 0) or 0
+
+    encoded = [
+        encode_gold(tokenizer, build_sft_messages(example.text, system_prompt), example.label)
+        for example in examples
+    ]
+    max_len = max(len(ids) for ids, _ in encoded)
+    input_ids = torch.full((len(encoded), max_len), pad_id, dtype=torch.long, device=device)
+    attention_mask = torch.zeros((len(encoded), max_len), dtype=torch.long, device=device)
+    row_indices: list[int] = []
+    logit_positions: list[int] = []
+    target_ids: list[int] = []
+
+    for row, (full_ids, target_start) in enumerate(encoded):
+        seq_len = len(full_ids)
+        input_ids[row, :seq_len] = torch.tensor(full_ids, dtype=torch.long, device=device)
+        attention_mask[row, :seq_len] = 1
+        for pos in range(target_start, seq_len):
+            row_indices.append(row)
+            logit_positions.append(pos - 1)
+            target_ids.append(full_ids[pos])
+
+    batch = {"input_ids": input_ids, "attention_mask": attention_mask}
+    positions = (
+        torch.tensor(row_indices, dtype=torch.long, device=device),
+        torch.tensor(logit_positions, dtype=torch.long, device=device),
+    )
+    targets = torch.tensor(target_ids, dtype=torch.long, device=device)
+    return batch, targets, positions
 
 
 def evaluate_classifier(
@@ -272,12 +295,12 @@ def _train_loop(
     train_items: Sequence[Any],
     validation_examples: list[Example],
     labels: list[str],
-    step_fn: Callable[[Any, Any], tuple[Any, dict[str, float]]],
+    step_fn: Callable[[Any, Sequence[Any]], tuple[Any, dict[str, float]]],
     *,
     max_steps: int | None = None,
     extra_metadata: dict[str, Any] | None = None,
 ) -> Path:
-    """Shared QLoRA training loop parameterized by the per-example loss function."""
+    """Shared QLoRA training loop parameterized by the per-batch loss function."""
     import torch
 
     training = config.training
@@ -322,7 +345,10 @@ def _train_loop(
         weight_decay=training.weight_decay,
     )
     planned_steps = optimizer_step_count(
-        len(train_items), training.epochs, training.gradient_accumulation_steps
+        len(train_items),
+        training.epochs,
+        training.gradient_accumulation_steps,
+        training.batch_size,
     )
     total_steps = min(planned_steps, max_steps) if max_steps is not None else planned_steps
     warmup_steps = round(total_steps * training.warmup_ratio)
@@ -344,61 +370,70 @@ def _train_loop(
         epoch_loss = 0.0
         epoch_examples = 0
         group_metrics: list[dict[str, float]] = []
+        batches = [
+            [train_items[index] for index in order[start : start + training.batch_size]]
+            for start in range(0, len(order), training.batch_size)
+        ]
         model.train()
-        progress = tqdm(order, desc=f"Train epoch {epoch}", unit="example")
-        for position, index in enumerate(progress, start=1):
-            loss, step_metrics = step_fn(model, train_items[index])
-            if not torch.isfinite(loss):
-                raise RuntimeError(f"Non-finite loss at epoch {epoch}, position {position}")
+        progress = tqdm(total=len(order), desc=f"Train epoch {epoch}", unit="example")
+        try:
+            for position, batch_items in enumerate(batches, start=1):
+                loss, step_metrics = step_fn(model, batch_items)
+                if not torch.isfinite(loss):
+                    raise RuntimeError(f"Non-finite loss at epoch {epoch}, batch {position}")
 
-            group_start = ((position - 1) // training.gradient_accumulation_steps) * (
-                training.gradient_accumulation_steps
-            )
-            group_size = min(training.gradient_accumulation_steps, len(order) - group_start)
-            (loss / group_size).backward()
-
-            epoch_loss += float(loss.detach())
-            epoch_examples += 1
-            group_metrics.append(step_metrics)
-
-            should_update = position % training.gradient_accumulation_steps == 0 or position == len(
-                order
-            )
-            if should_update:
-                learning_rate_used = optimizer.param_groups[0]["lr"]
-                grad_norm = torch.nn.utils.clip_grad_norm_(
-                    parameters,
-                    training.max_grad_norm,
-                    error_if_nonfinite=True,
+                group_start = ((position - 1) // training.gradient_accumulation_steps) * (
+                    training.gradient_accumulation_steps
                 )
-                optimizer.step()
-                scheduler.step()
-                optimizer.zero_grad(set_to_none=True)
-                global_step += 1
+                group_size = min(training.gradient_accumulation_steps, len(batches) - group_start)
+                (loss / group_size).backward()
 
-                if global_step % training.log_every == 0 or global_step == 1:
-                    mean_group = {
-                        key: float(np.mean([item[key] for item in group_metrics]))
-                        for key in group_metrics[0]
-                    }
-                    record = {
-                        "event": "optimizer_step",
-                        "epoch": epoch,
-                        "global_step": global_step,
-                        "mean_epoch_loss": epoch_loss / epoch_examples,
-                        **mean_group,
-                        "grad_norm": float(grad_norm),
-                        "learning_rate_used": learning_rate_used,
-                        "next_learning_rate": scheduler.get_last_lr()[0],
-                        "elapsed_seconds": time.perf_counter() - started,
-                        **_cuda_peak_mib(),
-                    }
-                    append_jsonl(history_path, record)
-                    progress.set_postfix(loss=f"{record['mean_epoch_loss']:.4f}")
-                group_metrics.clear()
-                if max_steps is not None and global_step >= max_steps:
-                    stop_training = True
-                    break
+                batch_len = len(batch_items)
+                epoch_loss += float(loss.detach()) * batch_len
+                epoch_examples += batch_len
+                group_metrics.append(step_metrics)
+                progress.update(batch_len)
+
+                should_update = (
+                    position % training.gradient_accumulation_steps == 0 or position == len(batches)
+                )
+                if should_update:
+                    learning_rate_used = optimizer.param_groups[0]["lr"]
+                    grad_norm = torch.nn.utils.clip_grad_norm_(
+                        parameters,
+                        training.max_grad_norm,
+                        error_if_nonfinite=True,
+                    )
+                    optimizer.step()
+                    scheduler.step()
+                    optimizer.zero_grad(set_to_none=True)
+                    global_step += 1
+
+                    if global_step % training.log_every == 0 or global_step == 1:
+                        mean_group = {
+                            key: float(np.mean([item[key] for item in group_metrics]))
+                            for key in group_metrics[0]
+                        }
+                        record = {
+                            "event": "optimizer_step",
+                            "epoch": epoch,
+                            "global_step": global_step,
+                            "mean_epoch_loss": epoch_loss / epoch_examples,
+                            **mean_group,
+                            "grad_norm": float(grad_norm),
+                            "learning_rate_used": learning_rate_used,
+                            "next_learning_rate": scheduler.get_last_lr()[0],
+                            "elapsed_seconds": time.perf_counter() - started,
+                            **_cuda_peak_mib(),
+                        }
+                        append_jsonl(history_path, record)
+                        progress.set_postfix(loss=f"{record['mean_epoch_loss']:.4f}")
+                    group_metrics.clear()
+                    if max_steps is not None and global_step >= max_steps:
+                        stop_training = True
+                        break
+        finally:
+            progress.close()
 
         adapter_dir = run_dir / f"adapter_epoch_{epoch:03d}_step_{global_step:06d}"
         model.save_pretrained(adapter_dir)
@@ -470,15 +505,13 @@ def run_sft(
     classifier.load()
     classifier.model = prepare_qlora_model(classifier, config.training)
 
-    def sft_step(model: Any, example: Example) -> tuple[Any, dict[str, float]]:
-        batch, targets, logit_indices = _encode_training_example(
-            classifier.processor, example, config.prompt.system, model.device
+    def sft_step(model: Any, batch_examples: Sequence[Example]) -> tuple[Any, dict[str, float]]:
+        batch, targets, (rows, cols) = _encode_training_batch(
+            classifier.processor, batch_examples, config.prompt.system, model.device
         )
-        output = model(**batch, logits_to_keep=logit_indices, use_cache=False)
-        loss = functional.cross_entropy(
-            output.logits.float().reshape(-1, output.logits.shape[-1]),
-            targets.reshape(-1),
-        )
+        output = model(**batch, use_cache=False)
+        logits = output.logits[rows, cols]
+        loss = functional.cross_entropy(logits.float(), targets)
         return loss, {"loss": float(loss.detach())}
 
     return _train_loop(
@@ -547,27 +580,53 @@ def run_kd(
     classifier.model = prepare_qlora_model(classifier, config.training)
 
     alpha, temperature = kd.alpha, kd.temperature
+    tokenizer = classifier.processor.tokenizer
+    pad_id = getattr(tokenizer, "pad_token_id", None)
+    if pad_id is None:
+        pad_id = getattr(tokenizer, "eos_token_id", 0) or 0
 
-    def kd_step(model: Any, sample: dict[str, Any]) -> tuple[Any, dict[str, float]]:
+    def kd_step(
+        model: Any, batch_samples: Sequence[dict[str, Any]]
+    ) -> tuple[Any, dict[str, float]]:
         device = model.device
-        ids = torch.tensor(sample["student_input_ids"].astype(np.int64), device=device)[None]
-        positions = torch.tensor(
-            sample["student_target_positions"].astype(np.int64) - 1, device=device
+        max_len = max(len(sample["student_input_ids"]) for sample in batch_samples)
+        input_ids = torch.full(
+            (len(batch_samples), max_len), pad_id, dtype=torch.long, device=device
         )
-        targets = torch.tensor(sample["target_ids"].astype(np.int64), device=device)
-        top_ids = torch.tensor(sample["topk_ids"].astype(np.int64), device=device)
-        top_logp = torch.tensor(sample["topk_log_probs"], device=device)
-        tail_logp = torch.tensor(sample["tail_log_prob"], device=device)
+        attention_mask = torch.zeros((len(batch_samples), max_len), dtype=torch.long, device=device)
+        row_list: list[Any] = []
+        col_list: list[Any] = []
+        target_list: list[Any] = []
+        top_ids_list: list[Any] = []
+        top_logp_list: list[Any] = []
+        tail_logp_list: list[Any] = []
 
-        output = model(
-            input_ids=ids,
-            attention_mask=torch.ones_like(ids),
-            logits_to_keep=positions,
-            use_cache=False,
-        )
-        logits = output.logits[0]
+        for row, sample in enumerate(batch_samples):
+            ids = torch.tensor(sample["student_input_ids"].astype(np.int64), device=device)
+            seq_len = len(ids)
+            input_ids[row, :seq_len] = ids
+            attention_mask[row, :seq_len] = 1
+            pos = torch.tensor(
+                sample["student_target_positions"].astype(np.int64) - 1, device=device
+            )
+            row_list.append(torch.full_like(pos, row))
+            col_list.append(pos)
+            target_list.append(torch.tensor(sample["target_ids"].astype(np.int64), device=device))
+            top_ids_list.append(torch.tensor(sample["topk_ids"].astype(np.int64), device=device))
+            top_logp_list.append(torch.tensor(sample["topk_log_probs"], device=device))
+            tail_logp_list.append(torch.tensor(sample["tail_log_prob"], device=device))
+
+        output = model(input_ids=input_ids, attention_mask=attention_mask, use_cache=False)
+        logits = output.logits[torch.cat(row_list), torch.cat(col_list)]
+        targets = torch.cat(target_list)
         ce = functional.cross_entropy(logits.float(), targets)
-        kl = grouped_kd_loss(logits, top_ids, top_logp, tail_logp, temperature)
+        kl = grouped_kd_loss(
+            logits,
+            torch.cat(top_ids_list),
+            torch.cat(top_logp_list),
+            torch.cat(tail_logp_list),
+            temperature,
+        )
         loss = (1 - alpha) * ce + alpha * temperature**2 * kl
         return loss, {
             "ce": float(ce.detach()),
