@@ -1,6 +1,8 @@
+from pathlib import Path
+
 import pytest
 
-from gemma_clinc.config import TrainingConfig, load_config
+from gemma_clinc.config import DistillationConfig, TrainingConfig, load_config
 
 
 def test_phase1_config_loads():
@@ -39,6 +41,7 @@ def test_distillation_config_loads():
     assert config.distillation is not None
     assert config.distillation.alpha == 0.5
     assert config.distillation.temperature == 2.0
+    assert config.distillation.jsd_beta == 1.0
 
 
 def test_phase2_v2_config_loads():
@@ -65,3 +68,9 @@ def test_training_config_rejects_unknown_lr_scheduler():
 def test_training_config_rejects_non_positive_batch_size():
     with pytest.raises(ValueError, match="training.batch_size must be at least 1"):
         TrainingConfig(batch_size=0)
+
+
+@pytest.mark.parametrize("bad_beta", [-0.1, 1.1, float("nan"), float("inf")])
+def test_distillation_config_rejects_invalid_jsd_beta(bad_beta):
+    with pytest.raises(ValueError, match="distillation.jsd_beta"):
+        DistillationConfig(teacher_data_dir=Path("artifacts/teacher"), jsd_beta=bad_beta)
