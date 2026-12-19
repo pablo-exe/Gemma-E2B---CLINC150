@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -86,12 +87,15 @@ class DistillationConfig:
     teacher_data_dir: Path
     alpha: float = 0.5
     temperature: float = 2.0
+    jsd_beta: float = 1.0
 
     def __post_init__(self) -> None:
-        if not 0 <= self.alpha <= 1:
-            raise ValueError("distillation.alpha must be in [0, 1]")
-        if self.temperature <= 0:
-            raise ValueError("distillation.temperature must be positive")
+        if not math.isfinite(self.alpha) or not 0 <= self.alpha <= 1:
+            raise ValueError("distillation.alpha must be finite and in [0, 1]")
+        if not math.isfinite(self.temperature) or self.temperature <= 0:
+            raise ValueError("distillation.temperature must be finite and positive")
+        if not math.isfinite(self.jsd_beta) or not 0 <= self.jsd_beta <= 1:
+            raise ValueError("distillation.jsd_beta must be finite and in [0, 1]")
 
 
 @dataclass(frozen=True)
@@ -135,6 +139,7 @@ def load_config(path: str | Path) -> ExperimentConfig:
             teacher_data_dir=Path(distillation_raw["teacher_data_dir"]),
             alpha=float(distillation_raw.get("alpha", 0.5)),
             temperature=float(distillation_raw.get("temperature", 2.0)),
+            jsd_beta=float(distillation_raw.get("jsd_beta", 1.0)),
         )
 
     return ExperimentConfig(

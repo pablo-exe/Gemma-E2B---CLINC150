@@ -107,9 +107,12 @@ def grouped_kd_loss(
     teacher_log_probs: Any,
     teacher_tail_log_prob: Any,
     temperature: float,
+    jsd_beta: float = 1.0,
 ) -> Any:
-    """Forward KL on teacher-selected tokens + their complement; token mean.
+    """Generalized JSD on teacher-selected tokens + their complement; token mean.
 
+    jsd_beta=1.0 computes Forward KL D_KL(P || Q), jsd_beta=0.0 computes Reverse KL
+    D_KL(Q || P), and 0 < jsd_beta < 1 interpolates via M = beta*P + (1-beta)*Q.
     The student tail is computed directly in log space, not as 1 minus a rounded
     probability sum. T^2 scaling is applied by the caller, not here.
     """
@@ -118,6 +121,8 @@ def grouped_kd_loss(
 
     if temperature <= 0 or not math.isfinite(temperature):
         raise ValueError("temperature must be finite and positive")
+    if not math.isfinite(jsd_beta) or not 0.0 <= jsd_beta <= 1.0:
+        raise ValueError("jsd_beta must be finite and in [0, 1]")
     if student_logits.shape[:-1] != topk_ids.shape[:-1]:
         raise ValueError("Student/teacher response positions differ")
     if topk_ids.shape != teacher_log_probs.shape:
@@ -129,9 +134,32 @@ def grouped_kd_loss(
     log_probs = functional.log_softmax(student_logits.float() / temperature, dim=-1)
     student_top = log_probs.gather(-1, topk_ids)
     student_tail = torch.logsumexp(log_probs.scatter(-1, topk_ids, -torch.inf), dim=-1)
-    top = (teacher_log_probs.exp() * (teacher_log_probs - student_top)).sum(-1)
-    tail = teacher_tail_log_prob.exp() * (teacher_tail_log_prob - student_tail)
-    return (top + tail).mean()
+
+    teacher_grouped = torch.cat([teacher_log_probs, teacher_tail_log_prob.unsqueeze(-1)], dim=-1)
+    student_grouped = torch.cat([student_top, student_tail.unsqueeze(-1)], dim=-1)
+
+    if jsd_beta == 1.0:
+        divergence = functional.kl_div(
+            student_grouped, teacher_grouped, log_target=True, reduction="none"
+        ).sum(-1)
+    elif jsd_beta == 0.0:
+        divergence = functional.kl_div(
+            teacher_grouped, student_grouped, log_target=True, reduction="none"
+        ).sum(-1)
+    else:
+        log_mixture = torch.logaddexp(
+            teacher_grouped + math.log(jsd_beta),
+            student_grouped + math.log(1.0 - jsd_beta),
+        )
+        forward_term = functional.kl_div(
+            log_mixture, teacher_grouped, log_target=True, reduction="none"
+        ).sum(-1)
+        reverse_term = functional.kl_div(
+            log_mixture, student_grouped, log_target=True, reduction="none"
+        ).sum(-1)
+        divergence = jsd_beta * forward_term + (1.0 - jsd_beta) * reverse_term
+
+    return divergence.mean()
 
 
 def load_targets(directory: Path, limit: int | None) -> tuple[list[dict[str, Any]], dict[str, Any]]:

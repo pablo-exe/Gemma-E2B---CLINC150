@@ -1,0 +1,62 @@
+experiment:
+  name: distillation_qlora_v2
+  seed: 42
+
+dataset:
+  source_url: https://raw.githubusercontent.com/clinc/oos-eval/master/data/data_full.json
+  cache_path: data/raw/clinc150_full.json
+  split: val
+  include_oos: true
+
+model:
+  id: google/gemma-4-E2B-it
+  revision: 3e22461f65e89153144f8adb70e3b8c2cc9845a7
+  quantization: 4bit
+  dtype: bfloat16
+  device_map: {"": 0}
+  offload_per_layer_embeddings: false
+  text_only: true
+
+prompt:
+  system: >-
+    Classify the user request into one CLINC150 intent. Return only the lowercase
+    label with underscores. Valid labels were demonstrated during training.
+
+generation:
+  max_new_tokens: 16
+  do_sample: false
+  batch_size: 32
+
+training:
+  epochs: 3
+  learning_rate: 0.0001
+  lr_scheduler: cosine
+  weight_decay: 0.01
+  batch_size: 16
+  gradient_accumulation_steps: 1
+  max_grad_norm: 1.0
+  warmup_ratio: 0.05
+  lora_rank: 16
+  lora_alpha: 32
+  lora_dropout: 0.0
+  target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+    - gate_proj
+    - up_proj
+    - down_proj
+  gradient_checkpointing: false
+  log_every: 25
+  eval_every_epochs: 1
+
+distillation:
+  teacher_data_dir: artifacts/teacher_logits/train_bf16_t2_k128
+  alpha: 0.5
+  temperature: 2.0
+  jsd_beta: 0.5
+
+output:
+  root_dir: artifacts/distillation
+  checkpoint_every: 25

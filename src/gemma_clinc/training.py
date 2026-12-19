@@ -579,7 +579,7 @@ def run_kd(
         raise ValueError("Loaded student vocabulary differs from teacher targets")
     classifier.model = prepare_qlora_model(classifier, config.training)
 
-    alpha, temperature = kd.alpha, kd.temperature
+    alpha, temperature, jsd_beta = kd.alpha, kd.temperature, kd.jsd_beta
     tokenizer = classifier.processor.tokenizer
     pad_id = getattr(tokenizer, "pad_token_id", None)
     if pad_id is None:
@@ -620,17 +620,18 @@ def run_kd(
         logits = output.logits[torch.cat(row_list), torch.cat(col_list)]
         targets = torch.cat(target_list)
         ce = functional.cross_entropy(logits.float(), targets)
-        kl = grouped_kd_loss(
+        kd_loss = grouped_kd_loss(
             logits,
             torch.cat(top_ids_list),
             torch.cat(top_logp_list),
             torch.cat(tail_logp_list),
             temperature,
+            jsd_beta=jsd_beta,
         )
-        loss = (1 - alpha) * ce + alpha * temperature**2 * kl
+        loss = (1 - alpha) * ce + alpha * temperature**2 * kd_loss
         return loss, {
             "ce": float(ce.detach()),
-            "kd": float(kl.detach()),
+            "kd": float(kd_loss.detach()),
             "loss": float(loss.detach()),
         }
 
