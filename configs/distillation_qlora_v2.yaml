@@ -53,7 +53,7 @@ training:
 
 distillation:
   teacher_data_dir: artifacts/teacher_logits/train_bf16_t2_k128
-  alpha: 0.25
+  alpha: 0.5
   temperature: 2.0
   jsd_beta: 0.5
 

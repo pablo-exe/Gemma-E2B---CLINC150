@@ -75,7 +75,7 @@ def test_distillation_v2_config_loads():
     assert config.training.lora_alpha == 32
     assert len(config.training.target_modules) == 7
     assert config.distillation is not None
-    assert config.distillation.alpha == 0.25
+    assert config.distillation.alpha == 0.5
     assert config.distillation.temperature == 2.0
     assert config.distillation.jsd_beta == 0.5
 
