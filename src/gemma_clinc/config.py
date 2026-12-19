@@ -37,13 +37,20 @@ class PromptConfig:
 class GenerationConfig:
     max_new_tokens: int = 16
     do_sample: bool = False
+    batch_size: int = 1
+
+    def __post_init__(self) -> None:
+        if self.batch_size < 1:
+            raise ValueError("generation.batch_size must be at least 1")
 
 
 @dataclass(frozen=True)
 class TrainingConfig:
     epochs: int = 3
     learning_rate: float = 2e-4
+    lr_scheduler: str = "linear"
     weight_decay: float = 0.01
+    batch_size: int = 1
     gradient_accumulation_steps: int = 16
     max_grad_norm: float = 1.0
     warmup_ratio: float = 0.03
@@ -60,6 +67,10 @@ class TrainingConfig:
             raise ValueError("training.epochs must be at least 1")
         if self.learning_rate <= 0:
             raise ValueError("training.learning_rate must be positive")
+        if self.lr_scheduler not in {"linear", "cosine"}:
+            raise ValueError("training.lr_scheduler must be 'linear' or 'cosine'")
+        if self.batch_size < 1:
+            raise ValueError("training.batch_size must be at least 1")
         if self.gradient_accumulation_steps < 1:
             raise ValueError("training.gradient_accumulation_steps must be at least 1")
         if self.lora_rank < 1 or self.lora_alpha < 1:

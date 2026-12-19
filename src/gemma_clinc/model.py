@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from gemma_clinc.config import GenerationConfig, ModelConfig
@@ -123,14 +124,27 @@ class GemmaClassifier:
         self.model.model.embed_vision = None
         self.model.model.embed_audio = None
 
-    def predict(self, messages: list[dict[str, str]]) -> str:
-        """Generate a label for one conversation."""
+    def predict(self, batch_messages: Sequence[list[dict[str, str]]]) -> list[str]:
+        """Generate labels for a batch of conversations."""
         if self.model is None or self.processor is None:
             raise RuntimeError("load() must be called before predict()")
+        if not batch_messages:
+            return []
+
+        import torch
+
+        tokenizer = getattr(self.processor, "tokenizer", self.processor)
+        if (
+            getattr(tokenizer, "pad_token_id", None) is None
+            and getattr(tokenizer, "eos_token_id", None) is not None
+        ):
+            tokenizer.pad_token_id = tokenizer.eos_token_id
+        tokenizer.padding_side = "left"
 
         inputs = self.processor.apply_chat_template(
-            messages,
+            list(batch_messages),
             tokenize=True,
+            padding=True,
             return_dict=True,
             return_tensors="pt",
             add_generation_prompt=True,
@@ -138,12 +152,13 @@ class GemmaClassifier:
         ).to(self.model.device)
         input_length = inputs["input_ids"].shape[-1]
 
-        outputs = self.model.generate(
-            **inputs,
-            max_new_tokens=self.generation_config.max_new_tokens,
-            do_sample=self.generation_config.do_sample,
-        )
-        return self.processor.decode(outputs[0][input_length:], skip_special_tokens=True)
+        with torch.inference_mode():
+            outputs = self.model.generate(
+                **inputs,
+                max_new_tokens=self.generation_config.max_new_tokens,
+                do_sample=self.generation_config.do_sample,
+            )
+        return self.processor.batch_decode(outputs[:, input_length:], skip_special_tokens=True)
 
     def load_adapter(self, adapter_path: str) -> None:
         """Attach a saved PEFT adapter to an already loaded base model."""
