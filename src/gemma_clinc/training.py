@@ -221,6 +221,19 @@ def evaluate_classifier(
     return compute_metrics(y_true, y_pred, fallback_invalid_to_oos=fallback_invalid_to_oos)
 
 
+def _create_run_dir(root_dir: Path, prefix: str) -> tuple[str, Path]:
+    base_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    for attempt in range(100):
+        run_id = base_id if attempt == 0 else f"{base_id}_{attempt:02d}"
+        run_dir = root_dir / f"{prefix}_{run_id}"
+        try:
+            run_dir.mkdir(parents=True, exist_ok=False)
+            return run_id, run_dir
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"could not create unique run directory under {root_dir}")
+
+
 def run_adapter_evaluation(
     config: ExperimentConfig,
     adapter_path: str | Path,
@@ -245,9 +258,7 @@ def run_adapter_evaluation(
     if not adapter.exists():
         raise FileNotFoundError(f"adapter not found: {adapter}")
 
-    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    run_dir = config.output.root_dir / f"{config.name}_{split}_evaluation_{run_id}"
-    run_dir.mkdir(parents=True, exist_ok=False)
+    run_id, run_dir = _create_run_dir(config.output.root_dir, f"{config.name}_{split}_evaluation")
     classifier = GemmaClassifier(config.model, config.generation)
     classifier.load()
     classifier.load_adapter(str(adapter))
@@ -303,6 +314,9 @@ def _build_lr_scheduler(optimizer: Any, kind: str, warmup_steps: int, total_step
     """Build a native PyTorch LR scheduler with linear warmup and linear or cosine decay."""
     from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
 
+    if kind not in {"linear", "cosine"}:
+        raise ValueError(f"unsupported lr_scheduler: {kind!r}")
+
     warmup_steps = min(max(0, warmup_steps), total_steps)
     decay_steps = total_steps - warmup_steps
 
@@ -311,10 +325,8 @@ def _build_lr_scheduler(optimizer: Any, kind: str, warmup_steps: int, total_step
 
     if kind == "linear":
         decay: Any = LinearLR(optimizer, start_factor=1.0, end_factor=0.0, total_iters=decay_steps)
-    elif kind == "cosine":
-        decay = CosineAnnealingLR(optimizer, T_max=decay_steps, eta_min=0.0)
     else:
-        raise ValueError(f"unsupported lr_scheduler: {kind!r}")
+        decay = CosineAnnealingLR(optimizer, T_max=decay_steps, eta_min=0.0)
 
     if warmup_steps == 0:
         return decay
@@ -347,9 +359,7 @@ def _train_loop(
 
     _seed_everything(config.seed)
 
-    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    run_dir = config.output.root_dir / f"{config.name}_{run_id}"
-    run_dir.mkdir(parents=True, exist_ok=False)
+    run_id, run_dir = _create_run_dir(config.output.root_dir, config.name)
     history_path = run_dir / "training_history.jsonl"
     write_json(run_dir / "label_vocabulary.json", labels)
 
@@ -419,10 +429,11 @@ def _train_loop(
                 group_start = ((position - 1) // training.gradient_accumulation_steps) * (
                     training.gradient_accumulation_steps
                 )
-                group_size = min(training.gradient_accumulation_steps, len(batches) - group_start)
-                (loss / group_size).backward()
-
+                group_end = min(group_start + training.gradient_accumulation_steps, len(batches))
+                group_examples = sum(len(batches[index]) for index in range(group_start, group_end))
                 batch_len = len(batch_items)
+                (loss * (batch_len / group_examples)).backward()
+
                 epoch_loss += float(loss.detach()) * batch_len
                 epoch_examples += batch_len
                 group_metrics.append(step_metrics)
@@ -478,7 +489,9 @@ def _train_loop(
             "mean_loss": epoch_loss / epoch_examples,
             "adapter": str(adapter_dir),
         }
-        should_evaluate = epoch % training.eval_every_epochs == 0 or stop_training
+        should_evaluate = (
+            epoch % training.eval_every_epochs == 0 or epoch == training.epochs or stop_training
+        )
         if should_evaluate:
             predictions_path = run_dir / f"validation_epoch_{epoch:03d}.jsonl"
             validation_metrics = evaluate_classifier(
