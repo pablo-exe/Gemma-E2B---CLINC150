@@ -41,4 +41,3 @@ distillation:
   temperature: 2.0
 output:
   root_dir: artifacts/distillation
-  checkpoint_every: 50
