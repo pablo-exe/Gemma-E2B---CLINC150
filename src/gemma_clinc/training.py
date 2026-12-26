@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import platform
 import random
@@ -524,6 +525,20 @@ def _train_loop(
     return run_dir
 
 
+def _validate_training_preconditions(
+    config: ExperimentConfig, *, max_steps: int | None, mode: str
+) -> TrainingConfig:
+    if config.training is None:
+        raise ValueError(f"{mode} requires a training section in the configuration")
+    if config.dataset.split != "val":
+        raise ValueError("Model selection must use the validation split")
+    if max_steps is not None and max_steps < 1:
+        raise ValueError("max_steps must be a positive integer")
+    if config.model.quantization != "4bit":
+        raise ValueError("QLoRA training requires model.quantization='4bit'")
+    return config.training
+
+
 def run_sft(
     config: ExperimentConfig,
     *,
@@ -534,8 +549,7 @@ def run_sft(
     """Train a QLoRA adapter with response-only cross-entropy (Phase 2 SFT)."""
     import torch.nn.functional as functional
 
-    if config.training is None:
-        raise ValueError("SFT requires a training section in the configuration")
+    training = _validate_training_preconditions(config, max_steps=max_steps, mode="SFT")
 
     dataset_path = download_dataset(config.dataset.source_url, config.dataset.cache_path)
     all_train = load_examples(dataset_path, "train", include_oos=config.dataset.include_oos)
@@ -550,7 +564,7 @@ def run_sft(
     _seed_everything(config.seed)
     classifier = GemmaClassifier(config.model, config.generation)
     classifier.load()
-    classifier.model = prepare_qlora_model(classifier, config.training)
+    classifier.model = prepare_qlora_model(classifier, training)
 
     def sft_step(model: Any, batch_examples: Sequence[Example]) -> tuple[Any, dict[str, float]]:
         batch, targets, (rows, cols) = _encode_sft_batch(
@@ -588,13 +602,13 @@ def run_kd(
     """Train a QLoRA adapter with sparse teacher KD + gold CE (Phase 3 KD)."""
     import torch.nn.functional as functional
 
-    if config.training is None:
-        raise ValueError("KD requires a training section in the configuration")
+    training = _validate_training_preconditions(config, max_steps=max_steps, mode="KD")
     if config.distillation is None:
         raise ValueError("KD requires a distillation section in the configuration")
 
     kd = config.distillation
-    samples, manifest = load_targets(kd.teacher_data_dir, train_limit)
+    manifest_path = kd.teacher_data_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["config"]["temperature"] != kd.temperature:
         raise ValueError("Temperature differs from the fixed teacher export")
     if manifest["config"]["student"]["id"] != config.model.id:
@@ -603,10 +617,13 @@ def run_kd(
         raise ValueError("Student revision differs from exported targets")
     if manifest["config"]["student_system"] != config.prompt.system:
         raise ValueError("Student prompt differs from exported targets")
+    if bool(manifest["config"]["dataset"].get("include_oos", True)) != config.dataset.include_oos:
+        raise ValueError("include_oos differs from the fixed teacher export")
 
     dataset_path = download_dataset(config.dataset.source_url, config.dataset.cache_path)
     if sha256(dataset_path) != manifest["dataset_sha256"]:
         raise ValueError("CLINC dataset differs from teacher export")
+    samples, _ = load_targets(kd.teacher_data_dir, train_limit)
     all_train = load_examples(dataset_path, "train", include_oos=config.dataset.include_oos)
     by_id = {example.id: example for example in all_train}
     if any(by_id.get(sample["example"].id) != sample["example"] for sample in samples):
@@ -624,7 +641,7 @@ def run_kd(
     tokenizer, pad_id = _resolve_tokenizer_and_pad_id(classifier.processor)
     if json_hash(tokenizer.get_vocab()) != manifest["vocab_sha256"]:
         raise ValueError("Loaded student vocabulary differs from teacher targets")
-    classifier.model = prepare_qlora_model(classifier, config.training)
+    classifier.model = prepare_qlora_model(classifier, training)
 
     alpha, temperature, jsd_beta = kd.alpha, kd.temperature, kd.jsd_beta
 
@@ -665,6 +682,6 @@ def run_kd(
             "train_limit": train_limit,
             "eval_limit": eval_limit,
             "dataset_sha256": manifest["dataset_sha256"],
-            "teacher_manifest_sha256": sha256(kd.teacher_data_dir / "manifest.json"),
+            "teacher_manifest_sha256": sha256(manifest_path),
         },
     )
