@@ -15,7 +15,7 @@ from gemma_clinc.config import TrainingConfig, load_config
 from gemma_clinc.data import download_dataset, labels_from_examples, load_examples
 from gemma_clinc.model import GemmaClassifier
 from gemma_clinc.prompting import build_sft_messages, encode_gold
-from gemma_clinc.training import _encode_training_example, prepare_qlora_model
+from gemma_clinc.training import _encode_sft_batch, prepare_qlora_model
 
 
 def _gpu_used_mib() -> int:
@@ -69,8 +69,8 @@ def main() -> None:
     example = max(train_examples, key=token_length)
     if example.label not in known_labels:
         raise RuntimeError("training example has an unknown label")
-    batch, targets, logit_indices = _encode_training_example(
-        classifier.processor, example, system_prompt, model.device
+    batch, targets, (rows, cols) = _encode_sft_batch(
+        classifier.processor, [example], system_prompt, model.device
     )
     optimizer = torch.optim.AdamW(
         [parameter for parameter in model.parameters() if parameter.requires_grad],
@@ -81,10 +81,8 @@ def main() -> None:
     gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats()
-    output = model(**batch, logits_to_keep=logit_indices)
-    loss = functional.cross_entropy(
-        output.logits.float().reshape(-1, output.logits.shape[-1]), targets.reshape(-1)
-    )
+    output = model(**batch, use_cache=False)
+    loss = functional.cross_entropy(output.logits[rows, cols].float(), targets)
     loss.backward()
     gradients = [
         parameter.grad

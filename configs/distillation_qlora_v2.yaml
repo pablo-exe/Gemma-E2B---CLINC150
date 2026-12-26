@@ -59,4 +59,3 @@ distillation:
 
 output:
   root_dir: artifacts/distillation
-  checkpoint_every: 25

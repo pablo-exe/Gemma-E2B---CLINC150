@@ -90,6 +90,24 @@ def test_training_config_rejects_non_positive_batch_size():
         TrainingConfig(batch_size=0)
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"log_every": 0}, "training.log_every"),
+        ({"learning_rate": float("nan")}, "training.learning_rate"),
+        ({"weight_decay": -0.01}, "training.weight_decay"),
+        ({"max_grad_norm": 0.0}, "training.max_grad_norm"),
+        ({"warmup_ratio": -0.1}, "training.warmup_ratio"),
+        ({"warmup_ratio": 1.1}, "training.warmup_ratio"),
+        ({"lora_dropout": -0.1}, "training.lora_dropout"),
+        ({"lora_dropout": 1.0}, "training.lora_dropout"),
+    ],
+)
+def test_training_config_rejects_invalid_hyperparameters(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        TrainingConfig(**kwargs)
+
+
 @pytest.mark.parametrize("bad_beta", [-0.1, 1.1, float("nan"), float("inf")])
 def test_distillation_config_rejects_invalid_jsd_beta(bad_beta):
     with pytest.raises(ValueError, match="distillation.jsd_beta"):

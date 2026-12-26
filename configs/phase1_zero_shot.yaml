@@ -29,4 +29,3 @@ generation:
 
 output:
   root_dir: artifacts/phase1
-  checkpoint_every: 25

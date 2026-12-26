@@ -23,4 +23,3 @@ generation:
   do_sample: false
 output:
   root_dir: artifacts/distillation
-  checkpoint_every: 25
