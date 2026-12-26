@@ -16,7 +16,7 @@ def build_messages(text: str, labels: list[str], system_prompt: str) -> list[dic
 
 
 def build_sft_messages(text: str, system_prompt: str) -> list[dict[str, str]]:
-    """Build the compact Phase 2 classification conversation."""
+    """Build the compact classification conversation used for training and evaluation."""
     return [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": text},

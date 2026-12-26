@@ -5,7 +5,7 @@ from gemma_clinc.config import load_config
 from gemma_clinc.data import Example
 from gemma_clinc.training import (
     _build_lr_scheduler,
-    _encode_training_batch,
+    _encode_sft_batch,
     _train_loop,
     evaluate_classifier,
     optimizer_step_count,
@@ -72,7 +72,7 @@ def test_encode_training_batch_aligns_padded_logits_with_assistant_tokens():
         Example(id="train-2", text="hello", label="long", split="train"),
     ]
 
-    batch, targets, (rows, cols) = _encode_training_batch(
+    batch, targets, (rows, cols) = _encode_sft_batch(
         FakeProcessor(), examples, "Classify", torch.device("cpu")
     )
 

@@ -71,13 +71,12 @@ def prepare_qlora_model(classifier: GemmaClassifier, config: TrainingConfig) -> 
 
     model = classifier.model
     targets = select_lora_target_names(model.named_modules(), Linear4bit, config.target_modules)
-    for parameter in model.parameters():
-        parameter.requires_grad = False
+    model.requires_grad_(False)
     _text_config(model).use_cache = False
     if config.gradient_checkpointing:
         model.gradient_checkpointing_enable()
         model.enable_input_require_grads()
-    model = get_peft_model(
+    return get_peft_model(
         model,
         LoraConfig(
             r=config.lora_rank,
@@ -89,48 +88,85 @@ def prepare_qlora_model(classifier: GemmaClassifier, config: TrainingConfig) -> 
             revision=classifier.model_config.revision,
         ),
     )
-    if not any(parameter.requires_grad for parameter in model.parameters()):
-        raise RuntimeError("LoRA injection produced no trainable parameters")
-    return model
 
 
-def _encode_training_batch(
-    processor: Any, examples: Sequence[Example], system_prompt: str, device: Any
-) -> tuple[dict[str, Any], Any, tuple[Any, Any]]:
-    import torch
-
+def _resolve_tokenizer_and_pad_id(processor: Any) -> tuple[Any, int]:
     tokenizer = getattr(processor, "tokenizer", processor)
     pad_id = getattr(tokenizer, "pad_token_id", None)
     if pad_id is None:
         pad_id = getattr(tokenizer, "eos_token_id", 0) or 0
+    return tokenizer, pad_id
 
+
+def _pad_causal_batch(
+    sequences: Sequence[tuple[Sequence[int] | np.ndarray, Sequence[int] | np.ndarray]],
+    pad_id: int,
+    device: Any,
+) -> tuple[dict[str, Any], tuple[Any, Any]]:
+    import torch
+
+    max_len = max(len(ids) for ids, _ in sequences)
+    input_ids = torch.full((len(sequences), max_len), pad_id, dtype=torch.long, device=device)
+    attention_mask = torch.zeros((len(sequences), max_len), dtype=torch.long, device=device)
+    row_indices: list[Any] = []
+    logit_positions: list[Any] = []
+
+    for row, (seq_ids, target_positions) in enumerate(sequences):
+        ids = torch.tensor(seq_ids, dtype=torch.long, device=device)
+        seq_len = len(ids)
+        input_ids[row, :seq_len] = ids
+        attention_mask[row, :seq_len] = 1
+        pos = torch.tensor(target_positions, dtype=torch.long, device=device) - 1
+        row_indices.append(torch.full_like(pos, row))
+        logit_positions.append(pos)
+
+    batch = {"input_ids": input_ids, "attention_mask": attention_mask}
+    return batch, (torch.cat(row_indices), torch.cat(logit_positions))
+
+
+def _encode_sft_batch(
+    processor: Any, examples: Sequence[Example], system_prompt: str, device: Any
+) -> tuple[dict[str, Any], Any, tuple[Any, Any]]:
+    import torch
+
+    tokenizer, pad_id = _resolve_tokenizer_and_pad_id(processor)
     encoded = [
         encode_gold(tokenizer, build_sft_messages(example.text, system_prompt), example.label)
         for example in examples
     ]
-    max_len = max(len(ids) for ids, _ in encoded)
-    input_ids = torch.full((len(encoded), max_len), pad_id, dtype=torch.long, device=device)
-    attention_mask = torch.zeros((len(encoded), max_len), dtype=torch.long, device=device)
-    row_indices: list[int] = []
-    logit_positions: list[int] = []
-    target_ids: list[int] = []
-
-    for row, (full_ids, target_start) in enumerate(encoded):
-        seq_len = len(full_ids)
-        input_ids[row, :seq_len] = torch.tensor(full_ids, dtype=torch.long, device=device)
-        attention_mask[row, :seq_len] = 1
-        for pos in range(target_start, seq_len):
-            row_indices.append(row)
-            logit_positions.append(pos - 1)
-            target_ids.append(full_ids[pos])
-
-    batch = {"input_ids": input_ids, "attention_mask": attention_mask}
-    positions = (
-        torch.tensor(row_indices, dtype=torch.long, device=device),
-        torch.tensor(logit_positions, dtype=torch.long, device=device),
-    )
+    sequences = [
+        (full_ids, range(target_start, len(full_ids))) for full_ids, target_start in encoded
+    ]
+    batch, positions = _pad_causal_batch(sequences, pad_id, device)
+    target_ids = [
+        token_id for full_ids, target_start in encoded for token_id in full_ids[target_start:]
+    ]
     targets = torch.tensor(target_ids, dtype=torch.long, device=device)
     return batch, targets, positions
+
+
+def _encode_kd_batch(
+    samples: Sequence[dict[str, Any]], pad_id: int, device: Any
+) -> tuple[dict[str, Any], Any, tuple[Any, Any], Any, Any, Any]:
+    import torch
+
+    sequences = [
+        (sample["student_input_ids"], sample["student_target_positions"]) for sample in samples
+    ]
+    batch, positions = _pad_causal_batch(sequences, pad_id, device)
+    targets = torch.cat(
+        [torch.tensor(sample["target_ids"], dtype=torch.long, device=device) for sample in samples]
+    )
+    topk_ids = torch.cat(
+        [torch.tensor(sample["topk_ids"], dtype=torch.long, device=device) for sample in samples]
+    )
+    topk_log_probs = torch.cat(
+        [torch.tensor(sample["topk_log_probs"], device=device) for sample in samples]
+    )
+    tail_log_prob = torch.cat(
+        [torch.tensor(sample["tail_log_prob"], device=device) for sample in samples]
+    )
+    return batch, targets, positions, topk_ids, topk_log_probs, tail_log_prob
 
 
 def evaluate_classifier(
@@ -261,8 +297,6 @@ def _seed_everything(seed: int) -> None:
 
     random.seed(seed)
     torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
 
 
 def _build_lr_scheduler(optimizer: Any, kind: str, warmup_steps: int, total_steps: int) -> Any:
@@ -441,7 +475,7 @@ def _train_loop(
             "event": "epoch_end",
             "epoch": epoch,
             "global_step": global_step,
-            "mean_loss": epoch_loss / max(epoch_examples, 1),
+            "mean_loss": epoch_loss / epoch_examples,
             "adapter": str(adapter_dir),
         }
         should_evaluate = epoch % training.eval_every_epochs == 0 or stop_training
@@ -506,7 +540,7 @@ def run_sft(
     classifier.model = prepare_qlora_model(classifier, config.training)
 
     def sft_step(model: Any, batch_examples: Sequence[Example]) -> tuple[Any, dict[str, float]]:
-        batch, targets, (rows, cols) = _encode_training_batch(
+        batch, targets, (rows, cols) = _encode_sft_batch(
             classifier.processor, batch_examples, config.prompt.system, model.device
         )
         output = model(**batch, use_cache=False)
@@ -539,7 +573,6 @@ def run_kd(
     max_steps: int | None = None,
 ) -> Path:
     """Train a QLoRA adapter with sparse teacher KD + gold CE (Phase 3 KD)."""
-    import torch
     import torch.nn.functional as functional
 
     if config.training is None:
@@ -575,56 +608,27 @@ def run_kd(
     _seed_everything(config.seed)
     classifier = GemmaClassifier(config.model, config.generation)
     classifier.load()
-    if json_hash(classifier.processor.tokenizer.get_vocab()) != manifest["vocab_sha256"]:
+    tokenizer, pad_id = _resolve_tokenizer_and_pad_id(classifier.processor)
+    if json_hash(tokenizer.get_vocab()) != manifest["vocab_sha256"]:
         raise ValueError("Loaded student vocabulary differs from teacher targets")
     classifier.model = prepare_qlora_model(classifier, config.training)
 
     alpha, temperature, jsd_beta = kd.alpha, kd.temperature, kd.jsd_beta
-    tokenizer = classifier.processor.tokenizer
-    pad_id = getattr(tokenizer, "pad_token_id", None)
-    if pad_id is None:
-        pad_id = getattr(tokenizer, "eos_token_id", 0) or 0
 
     def kd_step(
         model: Any, batch_samples: Sequence[dict[str, Any]]
     ) -> tuple[Any, dict[str, float]]:
-        device = model.device
-        max_len = max(len(sample["student_input_ids"]) for sample in batch_samples)
-        input_ids = torch.full(
-            (len(batch_samples), max_len), pad_id, dtype=torch.long, device=device
+        batch, targets, (rows, cols), topk_ids, topk_log_probs, tail_log_prob = _encode_kd_batch(
+            batch_samples, pad_id, model.device
         )
-        attention_mask = torch.zeros((len(batch_samples), max_len), dtype=torch.long, device=device)
-        row_list: list[Any] = []
-        col_list: list[Any] = []
-        target_list: list[Any] = []
-        top_ids_list: list[Any] = []
-        top_logp_list: list[Any] = []
-        tail_logp_list: list[Any] = []
-
-        for row, sample in enumerate(batch_samples):
-            ids = torch.tensor(sample["student_input_ids"].astype(np.int64), device=device)
-            seq_len = len(ids)
-            input_ids[row, :seq_len] = ids
-            attention_mask[row, :seq_len] = 1
-            pos = torch.tensor(
-                sample["student_target_positions"].astype(np.int64) - 1, device=device
-            )
-            row_list.append(torch.full_like(pos, row))
-            col_list.append(pos)
-            target_list.append(torch.tensor(sample["target_ids"].astype(np.int64), device=device))
-            top_ids_list.append(torch.tensor(sample["topk_ids"].astype(np.int64), device=device))
-            top_logp_list.append(torch.tensor(sample["topk_log_probs"], device=device))
-            tail_logp_list.append(torch.tensor(sample["tail_log_prob"], device=device))
-
-        output = model(input_ids=input_ids, attention_mask=attention_mask, use_cache=False)
-        logits = output.logits[torch.cat(row_list), torch.cat(col_list)]
-        targets = torch.cat(target_list)
+        output = model(**batch, use_cache=False)
+        logits = output.logits[rows, cols]
         ce = functional.cross_entropy(logits.float(), targets)
         kd_loss = grouped_kd_loss(
             logits,
-            torch.cat(top_ids_list),
-            torch.cat(top_logp_list),
-            torch.cat(tail_logp_list),
+            topk_ids,
+            topk_log_probs,
+            tail_log_prob,
             temperature,
             jsd_beta=jsd_beta,
         )
