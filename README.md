@@ -10,41 +10,41 @@ I built this repo to test how far a ~2B generative model (Gemma 4 E2B IT) can be
 
 ## Results
 
-| Setup | Macro-F1 ↑ | Accuracy ↑ | In-scope Acc ↑ | OOS F1 ↑ | Raw Invalid ↓ |
+| Setup | Accuracy ↑ | In-scope Acc ↑ | OOS F1 *(P / R)* ↑ | Raw Invalid ↓ | Input tok/q |
 |---|---:|---:|---:|---:|---:|
-| Gemma 4 E2B — Zero-shot | 67.07 | 64.24 | 72.24 | 41.84 | **3.84%** |
-| Gemma 4 E2B — QLoRA SFT | **94.50** | **92.85** | **95.38** | **85.39** | 9.05% |
-| Gemma 4 E2B — Teacher–student KD | 92.32 | 91.04 | 92.02 | 84.36 | 5.84% |
+| Gemma 4 E2B — Zero-shot | 61.49 | 72.24 | 23.04 *(95.6 / 13.1)* | 3.84% | ~810 |
+| Gemini 3.5 Flash-Lite | 88.67 | 91.49 | 83.06 *(91.6 / 76.0)* | 0.07% | 811 |
+| **Gemma 4 E2B — QLoRA SFT** | 88.38 | 96.07 | 69.69 *(**98.9** / 53.8)* | 6.09% | **~35** |
+| **Gemma 4 E2B — Teacher–student KD** | 89.80 | 95.20 | 78.58 *(98.2 / 65.5)* | 4.42% | **~35** |
+| Gemini Helium | **96.53** | **97.44** | **93.85** *(95.4 / **92.4**)* | **0.00%** | 850 |
 
-> Evaluated on the the test split (5,500 examples: 4,500 in-scope + 1,000 OOS) using matched 4-bit FP16 inference. Invalid generations are mapped to out_of_scope to keep evaluation strictly closed-set while Raw invalid tracks unparsed hallucinations.
-
-**Raw results & analysis →** [docs/results/test_evaluation.md](docs/results/test_evaluation.md)
+> Evaluated on the CLINC150 test split (4,500 in-scope + 1,000 OOS). Post-hoc closed-set fallback (`--fallback-invalid-to-oos`) raises 2B accuracy by +3.1–4.8 pp (to 92.9–93.2%) and OOS F1 to 85.3–86.6, leaving API baselines unchanged — full tables and error analysis in [docs/results/test_evaluation.md](docs/results/test_evaluation.md).
 
 ### Key findings
 
-- **Why SFT's raw OOS recall drops:** On the 1,000 test OOS queries, raw SFT misclassifies only `185` as in-scope intents (`98.05%` raw OOS precision), but invents `412` plausible out-of-vocabulary `snake_case` labels (e.g., `meaning_of_dream`, `cat_food`). Mapping unparsed outputs to `out_of_scope` (`--fallback-invalid-to-oos`) recovers that signal without retraining (`57.12 → 85.39` OOS F1), at the cost of also routing `86` invalid in-scope outputs to `out_of_scope`.
-- **What 31B → 2B KD actually changes:** Distilling from zero-shot Gemma 4 31B cuts `OOS → in-scope` confusions by **27.6%** (`185 → 134`) and lowers hallucinations (`9.05% → 5.84%`), outperforming raw SFT on OOS F1 (`71.25` vs. `57.12`). However, the unfine-tuned teacher over-triggers `out_of_scope` on in-scope queries (`115` false positives vs. `8` in SFT), trading `-2.07` raw Macro-F1 (`-3.36` in-scope accuracy) for higher OOS recall.
-- **OOS prior shift & open-set boundary:** CLINC150 shifts OOS prevalence from `0.66%` (`train`, 100/15,100) to `18.18%` (`test`, 1,000/5,500). Enforcing the 151-label vocabulary via constrained decoding and calibrating OOS rejection at inference time addresses this more cleanly than unconstrained generation.
+- **Specialized 2B vs. frontier APIs:** Fine-tuning absorbs the 151-label schema into weights, cutting prompt length by **~23×** (`~35` vs. `811–850` tokens/query) and running the full 5,500-example test split in `~4m` on a single L4 (`$0` marginal cost). Both 2B models beat `Gemini 3.5 Flash-Lite` on in-scope accuracy (`+3.7` to `+4.6` pp), and QLoRA SFT closes the in-scope gap to `Gemini Helium` down to **`1.37` pp** (`96.07%` vs. `97.44%`).
+- **Why raw OOS recall is the main gap:** On the 1,000 test OOS queries, QLoRA SFT achieves `98.9%` raw OOS precision (only `6` false positives out of `4,500` in-scope queries), but hallucinates `263` plausible out-of-vocabulary `snake_case` labels instead of emitting `out_of_scope` due to unconstrained generation and the `train → test` OOS prior shift (`0.66% → 18.18%`).
+- **What offline JSD KD changes:** Distilling from zero-shot Gemma 4 31B with symmetric Jensen–Shannon divergence (`T = 2, alpha = 0.5, jsd_beta = 0.5`) cuts OOS hallucinations by **34.6%** (`263 → 172`) and `OOS → in-scope` confusions by **13.1%** (`199 → 173`), raising raw OOS F1 by **`+8.9` pts** (`69.69 → 78.58`) and raw accuracy by **`+1.42` pp** (`88.38% → 89.80%`) over SFT with only `-0.87` pp in-scope trade-off.
 
 ---
 
 ## Post-Training Pipelines
 
-### 1. QLoRA SFT (Local GPU, ~2.3 GiB peak VRAM)
-Response-only supervised fine-tuning on the 15,100 official training examples (loss masked on prompt tokens, computed only on the target label and turn terminator), with checkpoints selected by validation Macro-F1 over 3 epochs. Fits on an 8 GB RTX 4070 Laptop GPU by offloading Gemma 4's 4.38 GiB per-layer embedding (PLE) table to system RAM and dropping unused vision/audio towers.
+### 1. QLoRA SFT (Matched 4-bit BF16, NVIDIA L4)
+Response-only supervised fine-tuning on the 15,100 official training examples (loss masked on prompt tokens, computed only on the target label and turn terminator), using all-linear QLoRA (`r = 16, alpha = 32`, `24.16 M` trainable parameters, cosine LR `1e-4`, 3 epochs, `~37 min` on L4) with checkpoints selected by validation Macro-F1. An 8 GB RTX 4070 Laptop profile is also supported via PLE CPU offload and `text_only` loading.
 
-- Memory profile: [docs/hardware_memory_profile.md](docs/hardware_memory_profile.md)
+- Config: [`configs/phase2_qlora_sft_v2.yaml`](configs/phase2_qlora_sft_v2.yaml) · Memory profile: [docs/hardware_memory_profile.md](docs/hardware_memory_profile.md)
 
 ### 2. Offline Teacher–Student KD (Modal A100 → L4)
-To avoid holding a 31B teacher in VRAM alongside the student, distillation is split into two offline stages:
+To avoid holding a 31B teacher in VRAM alongside the student, distillation is split into two offline stages using the exact same L4 BF16 QLoRA setup as SFT:
 
 ```mermaid
 flowchart LR
     T["Gemma 4 31B Teacher\nBF16, Modal A100 80 GB"] -->|"15,100 train examples"| L["Sparse Logit Archive\ntop-128 log-probs + tail mass, T=2"]
-    L -->|"CE + grouped KL (response-only)"| S["Gemma 4 E2B Student\nQLoRA BF16, Modal L4, 3 epochs"]
+    L -->|"CE + grouped JSD (response-only)"| S["Gemma 4 E2B Student\nQLoRA BF16, L4, 3 epochs"]
 ```
 
-- Configs: [`configs/teacher_logits_modal.yaml`](configs/teacher_logits_modal.yaml) · [`configs/distillation_qlora_gpu.yaml`](configs/distillation_qlora_gpu.yaml)
+- Configs: [`configs/teacher_logits_modal.yaml`](configs/teacher_logits_modal.yaml) · [`configs/distillation_qlora_v2.yaml`](configs/distillation_qlora_v2.yaml)
 - Full metrics & provenance: [docs/results/test_evaluation.md](docs/results/test_evaluation.md)
 
 ---
@@ -52,7 +52,7 @@ flowchart LR
 ## Evaluation Protocol & Reproducibility
 
 - Official CLINC150 train / validation / test splits are never reshuffled; test examples are never used for prompt tuning, checkpoint selection, or teacher logit extraction.
-- Every run is driven by a committed YAML config under `configs/`, with dependencies locked in `uv.lock`.
+- Every local run is driven by a committed YAML config under `configs/`, with dependencies locked in `uv.lock`; external Gemini baselines use the exact same prompt builder, parser, and metric computation via [`scripts/eval_gemini_api.py`](scripts/eval_gemini_api.py).
 - Raw predictions and run metadata are persisted before aggregate metrics are computed ([docs/experiment_protocol.md](docs/experiment_protocol.md)).
 
 ---
@@ -63,7 +63,7 @@ flowchart LR
 .
 ├── configs/           # YAML configs for zero-shot, QLoRA SFT, teacher logits, and KD
 ├── docs/              # Experiment protocol, VRAM profile, and test evaluation
-├── scripts/           # Modal A100/L4 jobs, teacher logit extraction, and VRAM profiler
+├── scripts/           # Teacher logit extraction, Gemini API/Vertex Batch eval, VRAM profiler
 ├── src/gemma_clinc/   # Core package (data, prompting, modeling, SFT/KD training, eval)
 ├── tests/             # CPU-only unit tests (no model downloads required)
 └── .github/           # GitHub Actions CI
@@ -86,16 +86,20 @@ uv run gemma-clinc baseline --config configs/phase1_zero_shot.yaml --limit 25
 # QLoRA SFT pilot (remove limit flags for the full 3-epoch run)
 uv sync --extra gpu --extra train
 uv run gemma-clinc train-sft \
-  --config configs/phase2_qlora_sft.yaml \
+  --config configs/phase2_qlora_sft_v2.yaml \
   --train-limit 1510 \
   --eval-limit 302 \
   --max-steps 95
 
 # Evaluate a saved adapter (add --fallback-invalid-to-oos for closed-set post-hoc eval)
 uv run gemma-clinc evaluate-adapter \
-  --config configs/phase2_qlora_sft.yaml \
+  --config configs/phase2_qlora_sft_v2.yaml \
   --adapter <path-to-adapter> \
   --split test
+
+# Evaluate a Gemini baseline via Vertex AI / Gemini API (or batch-submit / batch-collect)
+uv run --with google-genai python scripts/eval_gemini_api.py run \
+  --vertexai --model gemini-3.5-flash-lite --split test --limit 25
 ```
 
 CPU-only tests and linting:
@@ -110,9 +114,9 @@ uv run ruff check .
 
 ## Next Steps
 
-- **Constrained decoding & calibration:** Enforce the 151-label vocabulary via trie/FSM decoding and tune OOS probability thresholding with prior-shift adjustment.
-- **Controlled BF16 SFT & teacher audit:** Re-run QLoRA SFT in BF16 (matching KD's training precision and eval dtype) and measure zero-shot 31B teacher accuracy on `val` to isolate the distillation objective cleanly.
-- **Hard-negative OOS / DPO:** Target the remaining `OOS → in-scope` confusions (`185` SFT / `134` KD) with near-domain hard-negative OOS pairs.
+- **Constrained decoding & OOS calibration:** Enforce the 151-label vocabulary via trie/FSM decoding (removing OOV hallucinations) and calibrate OOS rejection thresholds for `train → test` prior shift.
+- **Hard-negative OOS / DPO:** Target the remaining `OOS → in-scope` confusions (`199` SFT / `173` KD) with near-domain hard-negative OOS pairs.
+- **Fine-tuned teacher audit:** Measure zero-shot vs. fine-tuned 31B teacher accuracy on `val` to separate teacher error from distillation loss.
 
 ## Data & Model Access
 
