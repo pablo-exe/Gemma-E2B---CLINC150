@@ -10,13 +10,13 @@ I built this repo to test how far a ~2B generative model (Gemma 4 E2B IT) can be
 
 ## Results
 
-| Setup | Accuracy ↑ | In-scope Acc ↑ | OOS F1 *(P / R)* ↑ | Raw Invalid ↓ | Input tok/q |
+| Setup | Acc ↑ | In-scope ↑ | OOS F1 *(P/R)* ↑ | Invalid ↓ | Tok/q |
 |---|---:|---:|---:|---:|---:|
-| Gemma 4 E2B — Zero-shot | 61.49 | 72.24 | 23.04 *(95.6 / 13.1)* | 3.84% | ~810 |
-| Gemini 3.5 Flash-Lite | 88.67 | 91.49 | 83.06 *(91.6 / 76.0)* | 0.07% | 811 |
-| **Gemma 4 E2B — QLoRA SFT** | 88.38 | 96.07 | 69.69 *(**98.9** / 53.8)* | 6.09% | **~35** |
-| **Gemma 4 E2B — Teacher–student KD** | 89.80 | 95.20 | 78.58 *(98.2 / 65.5)* | 4.42% | **~35** |
-| Gemini Helium | **96.53** | **97.44** | **93.85** *(95.4 / **92.4**)* | **0.00%** | 850 |
+| E2B — Zero-shot | 61.49 | 72.24 | 23.04 *(95.6/13.1)* | 3.84% | ~810 |
+| Gemini 3.5 Flash-Lite | 88.67 | 91.49 | 83.06 *(91.6/76.0)* | 0.07% | 811 |
+| **E2B — QLoRA SFT** | 88.38 | 96.07 | 69.69 *(**98.9**/53.8)* | 6.09% | **~35** |
+| **E2B — Teacher–student KD** | 89.80 | 95.20 | 78.58 *(98.2/65.5)* | 4.42% | **~35** |
+| Gemini Helium | **96.53** | **97.44** | **93.85** *(95.4/**92.4**)* | **0.00%** | 850 |
 
 > Evaluated on the CLINC150 test split (4,500 in-scope + 1,000 OOS). Post-hoc closed-set fallback (`--fallback-invalid-to-oos`) raises 2B accuracy by +3.1–4.8 pp (to 92.9–93.2%) and OOS F1 to 85.3–86.6, leaving API baselines unchanged — full tables and error analysis in [docs/results/test_evaluation.md](docs/results/test_evaluation.md).
 
